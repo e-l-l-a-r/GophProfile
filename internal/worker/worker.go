@@ -102,8 +102,11 @@ func (w *Worker) Run(ctx context.Context, consumer Consumer) error {
 
 // HandleUpload обрабатывает событие загрузки: создаёт миниатюры оригинала и
 // отмечает обработку завершённой.
-func (w *Worker) HandleUpload(ctx context.Context, msg broker.Message) (err error) {
-	defer func() { telemetry.RecordProcessing(ctx, "upload", err) }()
+func (w *Worker) HandleUpload(ctx context.Context, msg broker.Message) error {
+	return withProcessingRecord(ctx, "upload", msg, w.handleUpload)
+}
+
+func (w *Worker) handleUpload(ctx context.Context, msg broker.Message) error {
 	var event domain.AvatarUploadEvent
 	if err := json.Unmarshal(msg.Body, &event); err != nil || event.AvatarID == "" {
 		return fmt.Errorf("некорректное событие загрузки: %w", errors.Join(err, errEmptyAvatarID(event.AvatarID)))
@@ -113,6 +116,9 @@ func (w *Worker) HandleUpload(ctx context.Context, msg broker.Message) (err erro
 		err := retry.Do(ctx, w.retry, func(ctx context.Context) error {
 			return w.createThumbnails(ctx, event.AvatarID)
 		})
+		if err == nil {
+			w.log.Ctx(ctx).Info("миниатюры созданы", zap.String("avatar", event.AvatarID))
+		}
 		if err != nil && ctx.Err() == nil {
 			// Состояние failed видно клиенту в метаданных; оригинал при этом доступен.
 			if statusErr := w.repo.UpdateProcessingStatus(ctx, event.AvatarID, domain.ProcessingStatusFailed); statusErr != nil &&
@@ -127,17 +133,24 @@ func (w *Worker) HandleUpload(ctx context.Context, msg broker.Message) (err erro
 
 // HandleDelete обрабатывает событие удаления: удаляет файлы аватарки из
 // хранилища. Удаление отсутствующих файлов ошибкой не считается.
-func (w *Worker) HandleDelete(ctx context.Context, msg broker.Message) (err error) {
-	defer func() { telemetry.RecordProcessing(ctx, "delete", err) }()
+func (w *Worker) HandleDelete(ctx context.Context, msg broker.Message) error {
+	return withProcessingRecord(ctx, "delete", msg, w.handleDelete)
+}
+
+func (w *Worker) handleDelete(ctx context.Context, msg broker.Message) error {
 	var event domain.AvatarDeleteEvent
 	if err := json.Unmarshal(msg.Body, &event); err != nil || event.AvatarID == "" {
 		return fmt.Errorf("некорректное событие удаления: %w", errors.Join(err, errEmptyAvatarID(event.AvatarID)))
 	}
 
 	return w.once(ctx, msg, func(ctx context.Context) error {
-		return retry.Do(ctx, w.retry, func(ctx context.Context) error {
+		err := retry.Do(ctx, w.retry, func(ctx context.Context) error {
 			return w.files.Delete(ctx, event.S3Keys...)
 		})
+		if err == nil {
+			w.log.Ctx(ctx).Info("файлы аватарки удалены", zap.String("avatar", event.AvatarID))
+		}
+		return err
 	})
 }
 

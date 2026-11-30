@@ -113,6 +113,7 @@ func provideInfra(lc fx.Lifecycle, conf Config, log *logger.Logger) (infra, erro
 
 	mq := broker.New(conf.RabbitMQURL, log)
 
+	var unregisters []func() error
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			ctx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -121,14 +122,14 @@ func provideInfra(lc fx.Lifecycle, conf Config, log *logger.Logger) (infra, erro
 			if err := startInfra(ctx, pg, s3, mq, log); err != nil {
 				return errors.Join(err, mq.Close(), pg.Close())
 			}
-			if err := registerInfraMetrics(pg, mq); err != nil {
-				return errors.Join(err, mq.Close(), pg.Close())
+			if err := registerInfraMetrics(pg, mq, &unregisters); err != nil {
+				return errors.Join(err, unregisterMetrics(unregisters), mq.Close(), pg.Close())
 			}
 
 			return nil
 		},
 		OnStop: func(context.Context) error {
-			return errors.Join(mq.Close(), pg.Close())
+			return errors.Join(unregisterMetrics(unregisters), mq.Close(), pg.Close())
 		},
 	})
 
@@ -140,18 +141,30 @@ func provideInfra(lc fx.Lifecycle, conf Config, log *logger.Logger) (infra, erro
 	}, nil
 }
 
-// registerInfraMetrics подключает метрики пула БД, размера хранилища и очередей.
-// Регистрации живут до завершения процесса.
-func registerInfraMetrics(pg *repository.Postgres, mq *broker.Client) error {
+// registerInfraMetrics подключает метрики пула БД, размера хранилища и очередей
+// и собирает функции отмены: они снимают колбэки до закрытия клиентов.
+func registerInfraMetrics(pg *repository.Postgres, mq *broker.Client, unregisters *[]func() error) error {
 	for _, register := range []func() (func() error, error){
 		pg.RegisterDBMetrics, pg.RegisterStorageMetric, mq.RegisterQueueMetrics,
 	} {
-		if _, err := register(); err != nil {
+		unregister, err := register()
+		if err != nil {
 			return fmt.Errorf("не удалось зарегистрировать метрики: %w", err)
 		}
+		*unregisters = append(*unregisters, unregister)
 	}
 
 	return nil
+}
+
+// unregisterMetrics снимает регистрации в обратном порядке.
+func unregisterMetrics(unregisters []func() error) error {
+	var errs []error
+	for i := len(unregisters) - 1; i >= 0; i-- {
+		errs = append(errs, unregisters[i]())
+	}
+
+	return errors.Join(errs...)
 }
 
 // startInfra проверяет базу и применяет миграции, создаёт бакет и

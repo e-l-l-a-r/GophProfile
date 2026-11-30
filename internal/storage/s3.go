@@ -141,9 +141,19 @@ func (s *S3) Put(ctx context.Context, key string, body io.Reader, size int64, co
 // обеспечивается заранее вызовом EnsureBucket.
 func (s *S3) Get(ctx context.Context, key string) (_ Object, err error) {
 	ctx, span := startS3Span(ctx, "Get")
-	defer telemetry.EndSpan(span, &err)
+	defer func() {
+		if err != nil {
+			telemetry.EndSpan(span, &err)
+		}
+	}()
 
-	return s.openObject(ctx, key)
+	obj, err := s.openObject(ctx, key)
+	if err != nil {
+		return Object{}, err
+	}
+	obj.Body = newTracedBody(obj.Body, span)
+
+	return obj, nil
 }
 
 func (s *S3) openObject(ctx context.Context, key string) (Object, error) {
