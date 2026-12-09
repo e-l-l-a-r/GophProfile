@@ -1,0 +1,36 @@
+# Локальный стенд (minikube): helm install gophprofile . -f values-dev.yaml
+# Один экземпляр каждого компонента, доступ через NodePort без ingress-controller.
+
+service:
+  type: NodePort
+  nodePort: 30080   # фиксированный порт: памятка печатает готовый URL
+
+# UI наблюдаемости сразу после деплоя: NodePort пробрасывается на localhost
+# в Rancher Desktop; в minikube — http://$(minikube ip):<порт>.
+kube-prometheus-stack:
+  grafana:
+    service:
+      type: NodePort
+      nodePort: 30300
+
+jaeger:
+  service:
+    type: NodePort
+    nodePort: 30686
+
+server:
+  replicas: 1
+  ingress:
+    enabled: false
+
+worker:
+  replicas: 1
+
+postgresql:
+  primary:
+    persistence:
+      size: 2Gi
+
+minio:
+  persistence:
+    size: 2Gi

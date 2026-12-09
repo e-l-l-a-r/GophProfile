@@ -12,9 +12,21 @@
 //	S3_ENDPOINT,          --s3-endpoint       адрес S3-хранилища без схемы
 //	S3_BUCKET,            --s3-bucket         бакет S3-хранилища (avatars)
 //	S3_USE_SSL,           --s3-use-ssl        HTTPS к S3-хранилищу (false)
+//	RATE_LIMIT_REQUESTS,      --rate-limit-requests        лимит запросов API на IP (100)
+//	RATE_LIMIT_WINDOW,        --rate-limit-window          окно лимита запросов (1m)
+//	UPLOAD_RATE_LIMIT_REQUESTS, --upload-rate-limit-requests лимит загрузок на пользователя (10)
+//	UPLOAD_RATE_LIMIT_WINDOW,   --upload-rate-limit-window   окно лимита загрузок (1m)
+//	CB_ENABLED,           --cb-enabled             circuit breaker зависимостей (true)
+//	CB_FAILURE_THRESHOLD, --cb-failure-threshold   отказов до открытия предохранителя (5)
+//	CB_TIMEOUT,           --cb-timeout             пауза до пробных запросов (30s)
 //
 // Секреты задаются только окружением или файлом: DATABASE_DSN, RABBITMQ_URL,
 // S3_ACCESS_KEY, S3_SECRET_KEY.
+//
+// @title			GophProfile API
+// @version		1.0
+// @description	Сервис аватарок: загрузка, хранение и выдача изображений с асинхронной обработкой миниатюр.
+// @BasePath		/
 package main
 
 import (

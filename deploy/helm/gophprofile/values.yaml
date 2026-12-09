@@ -1,0 +1,215 @@
+# bitnami-чарты сверяют образы со своим реестром; bitnamilegacy — официальная
+# замороженная копия после удаления старых тегов из docker.io/bitnami.
+global:
+  security:
+    allowInsecureImages: true
+
+# ---- postgresql ----
+postgresql:
+  enabled: true
+  # Старые теги удалены из docker.io/bitnami (миграция на Bitnami Secure Images);
+  # bitnamilegacy — замороженная копия тех же образов.
+  image:
+    repository: bitnamilegacy/postgresql
+  auth:
+    username: gophprofile
+    password: gophprofile
+    database: gophprofile
+
+# ---- rabbitmq ----
+rabbitmq:
+  enabled: true
+  image:
+    repository: bitnamilegacy/rabbitmq
+  service:
+    # PreferClose устарел в K8s 1.33+ (предупреждение при установке).
+    trafficDistribution: PreferSameZone
+  auth:
+    username: gophprofile
+    password: gophprofile
+    # Без фиксированного cookie чарт генерирует случайный при каждом рендере,
+    # и под RabbitMQ пересоздаётся на каждом helm upgrade.
+    erlangCookie: gophprofile-erlang-cookie
+
+# ---- minio ----
+minio:
+  enabled: true
+  image:
+    repository: bitnamilegacy/minio
+  auth:
+    rootUser: gophprofile
+    rootPassword: gophprofile
+  # Штатная provisioning-джоба создаёт бакет для Loki (заменяет minio-init из compose).
+  provisioning:
+    enabled: true
+    buckets:
+      - name: loki
+
+# ---- мониторинг ----
+# Выключатель зависимости kube-prometheus-stack (condition в Chart.yaml).
+monitoring:
+  enabled: true
+
+kube-prometheus-stack:
+  grafana:
+    adminPassword: admin
+    # Без этого sidecar не создаёт папки из аннотации grafana_folder,
+    # а приписывает имя папки к заголовку дашборда в General.
+    sidecar:
+      dashboards:
+        # Аннотация grafana_folder на ConfigMap → подпапка в /tmp/dashboards;
+        # вместе с foldersFromFilesStructure даёт настоящую папку GophProfile.
+        folderAnnotation: grafana_folder
+        provider:
+          foldersFromFilesStructure: true
+    # Алерты проекта: ConfigMap gophprofile-alerting (имя фиксировано —
+    # extraConfigmapMounts не шаблонизируется).
+    extraConfigmapMounts:
+      - name: gophprofile-alerting
+        configMap: gophprofile-alerting
+        mountPath: /etc/grafana/provisioning/alerting
+        readOnly: true
+
+# ---- Сервис ----
+image:
+  repository: gophprofile
+  tag: latest
+  pullPolicy: IfNotPresent   # образ локальный; Always для :latest уйдёт в docker.io и упадёт
+
+service:
+  port: 8080
+  type: ClusterIP
+  # Фиксированный nodePort при type: NodePort (30000-32767); null — назначить автоматически.
+  nodePort: null
+
+# Значения config/secrets раскрываются через tpl в configmap.yaml/secret.yaml:
+# доступны и .Release, и include хелперов, и ссылки на values зависимостей.
+# Хосты bitnami-сервисов — {{ .Release.Name }}-<chart>, собственных — fullname.
+config:
+  LOG_LEVEL: info
+  S3_ENDPOINT: '{{ .Release.Name }}-minio:9000'
+  S3_BUCKET: avatars
+  OTEL_EXPORTER_OTLP_ENDPOINT: 'http://{{ include "gophprofile.fullname" . }}-otel-collector:4317'
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: 'http://{{ include "gophprofile.fullname" . }}-otel-collector:4317'
+  OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+  OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: grpc
+  OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: 'http://{{ include "gophprofile.fullname" . }}-otel-collector:4318/v1/metrics'
+  OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: http/protobuf
+  OTEL_EXPORTER_OTLP_INSECURE: "true"
+  # Лимиты частоты запросов (0 выключает) и circuit breaker зависимостей.
+  RATE_LIMIT_REQUESTS: "100"
+  RATE_LIMIT_WINDOW: 1m
+  UPLOAD_RATE_LIMIT_REQUESTS: "10"
+  UPLOAD_RATE_LIMIT_WINDOW: 1m
+  CB_ENABLED: "true"
+  CB_FAILURE_THRESHOLD: "5"
+  CB_TIMEOUT: 30s
+
+secrets:
+  DATABASE_DSN: 'postgres://{{ .Values.postgresql.auth.username }}:{{ .Values.postgresql.auth.password }}@{{ .Release.Name }}-postgresql:5432/{{ .Values.postgresql.auth.database }}?sslmode=disable'
+  RABBITMQ_URL: 'amqp://{{ .Values.rabbitmq.auth.username }}:{{ .Values.rabbitmq.auth.password }}@{{ .Release.Name }}-rabbitmq:5672/'
+  S3_ACCESS_KEY: '{{ .Values.minio.auth.rootUser }}'
+  S3_SECRET_KEY: '{{ .Values.minio.auth.rootPassword }}'
+
+server:
+  replicas: 2
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits:   {cpu: 500m, memory: 512Mi}
+  livenessProbe:
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 5
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+  ingress:
+    enabled: true
+    className: nginx
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    hosts:
+      - host: gophprofile.local
+        paths:
+          - path: /
+            pathType: Prefix
+    tls: []
+
+worker:
+  replicas: 1
+  concurrency: 4
+  maxRetries: 5
+  resources:
+    requests: {cpu: 200m, memory: 256Mi}
+    limits:   {cpu: 500m, memory: 512Mi}
+  # Проб нет осознанно: у worker нет HTTP-порта и health-эндпоинта,
+  # живость определяется процессом потребителя очереди.
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+
+# ---- Стек наблюдаемости (собственные шаблоны) ----
+otelcollector:
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits:   {cpu: 300m, memory: 256Mi}
+
+loki:
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits:   {cpu: 300m, memory: 384Mi}
+
+jaeger:
+  replicas: 1
+  service:
+    type: ClusterIP
+    # nodePort для UI при type: NodePort (диапазон 30000-32767).
+    nodePort: null
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits:   {cpu: 300m, memory: 384Mi}
+
+# Namespace ingress-контроллера: единственному источнику входящего трафика server
+# разрешён доступ (nginx — ingress-nginx, traefik в k3s/RD — kube-system).
+networkPolicy:
+  ingressNamespace: ingress-nginx
+
+# Non-root для образов приложения (server/worker/migrate, uid 10001 из Dockerfile).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+
+# Дополнительные аннотации подов. checksum/config и checksum/secrets
+# вычисляются прямо в шаблонах Deployment'ов — values.yaml не шаблонизируется.
+podAnnotations: {}
+
+# ---- Пользователи ----
+serviceAccount:
+  create: true
+  automount: false   # приложение не обращается к Kubernetes API

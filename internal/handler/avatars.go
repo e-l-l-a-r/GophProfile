@@ -112,6 +112,21 @@ func newMetadata(a domain.Avatar) metadataResponse {
 }
 
 // upload обрабатывает POST /api/v1/avatars.
+//
+// @Summary	Загрузка аватарки
+// @Description	Принимает изображение (JPEG, PNG, WebP) до 10 МиБ, сохраняет оригинал и запускает асинхронную обработку миниатюр.
+// @Tags		avatars
+// @Accept		multipart/form-data
+// @Produce	json
+// @Param		file		formData	file	true	"Файл изображения (поле file или image)"
+// @Param		X-User-ID	header		string	true	"Идентификатор пользователя"
+// @Success	201			{object}	uploadResponse
+// @Failure	400			{object}	errorResponse	"Нет файла или неверный формат"
+// @Failure	401			{object}	errorResponse	"Нет заголовка X-User-ID"
+// @Failure	413			{object}	errorResponse	"Файл больше предельного размера"
+// @Failure	429			{object}	errorResponse	"Превышен лимит частоты запросов"
+// @Failure	500			{object}	errorResponse
+// @Router		/api/v1/avatars [post]
 func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	form, err := h.readUpload(w, r)
 	if err != nil {
@@ -245,12 +260,42 @@ func (h *Handler) classifyUploadError(r *http.Request, err error) (int, errorRes
 }
 
 // image обрабатывает GET /api/v1/avatars/{avatarID}.
+//
+// @Summary	Изображение аватарки
+// @Description	Отдаёт оригинал или миниатюру; другой формат перекодируется на лету. Кешируется: ETag, Cache-Control, 304.
+// @Tags		avatars
+// @Produce	image/jpeg,image/png,image/webp
+// @Param		avatarID	path		string	true	"Идентификатор аватарки (UUID)"
+// @Param		size		query		string	false	"Размер"	Enums(100x100, 300x300, original)
+// @Param		format		query		string	false	"Формат"	Enums(jpeg, png, webp)
+// @Success	200			{string}	binary	"Изображение"
+// @Success	304			{string}	string	"Без тела: If-None-Match совпал с ETag"
+// @Failure	400			{object}	errorResponse
+// @Failure	404			{object}	errorResponse
+// @Failure	429			{object}	errorResponse
+// @Failure	500			{object}	errorResponse
+// @Router		/api/v1/avatars/{avatarID} [get]
 func (h *Handler) image(w http.ResponseWriter, r *http.Request) {
 	h.serveImage(w, r, chi.URLParam(r, "avatarID"))
 }
 
 // userImage обрабатывает GET /api/v1/users/{userID}/avatar - самую новую
 // аватарку пользователя.
+//
+// @Summary	Самая новая аватарка пользователя
+// @Description	Изображение последней аватарки пользователя; параметры и кеширование как у выдачи по ID, но Cache-Control: no-cache.
+// @Tags		users
+// @Produce	image/jpeg,image/png,image/webp
+// @Param		userID	path		string	true	"Идентификатор пользователя"
+// @Param		size	query		string	false	"Размер"	Enums(100x100, 300x300, original)
+// @Param		format	query		string	false	"Формат"	Enums(jpeg, png, webp)
+// @Success	200		{string}	binary	"Изображение"
+// @Success	304		{string}	string	"Без тела: If-None-Match совпал с ETag"
+// @Failure	400		{object}	errorResponse
+// @Failure	404		{object}	errorResponse
+// @Failure	429		{object}	errorResponse
+// @Failure	500		{object}	errorResponse
+// @Router		/api/v1/users/{userID}/avatar [get]
 func (h *Handler) userImage(w http.ResponseWriter, r *http.Request) {
 	avatar, err := h.avatars.Latest(r.Context(), chi.URLParam(r, "userID"))
 	if err != nil {
@@ -311,6 +356,16 @@ func etagMatches(header, etag string) bool {
 }
 
 // metadata обрабатывает GET /api/v1/avatars/{avatarID}/metadata.
+//
+// @Summary	Метаданные аватарки
+// @Tags		avatars
+// @Produce	json
+// @Param		avatarID	path		string	true	"Идентификатор аватарки (UUID)"
+// @Success	200			{object}	metadataResponse
+// @Failure	404			{object}	errorResponse
+// @Failure	429			{object}	errorResponse
+// @Failure	500			{object}	errorResponse
+// @Router		/api/v1/avatars/{avatarID}/metadata [get]
 func (h *Handler) metadata(w http.ResponseWriter, r *http.Request) {
 	avatar, err := h.avatars.Get(r.Context(), chi.URLParam(r, "avatarID"))
 	if err != nil {
@@ -322,6 +377,15 @@ func (h *Handler) metadata(w http.ResponseWriter, r *http.Request) {
 }
 
 // list обрабатывает GET /api/v1/users/{userID}/avatars.
+//
+// @Summary	Список аватарок пользователя
+// @Tags		users
+// @Produce	json
+// @Param		userID	path		string	true	"Идентификатор пользователя"
+// @Success	200		{array}		metadataResponse
+// @Failure	429		{object}	errorResponse
+// @Failure	500		{object}	errorResponse
+// @Router		/api/v1/users/{userID}/avatars [get]
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	avatars, err := h.avatars.List(r.Context(), chi.URLParam(r, "userID"))
 	if err != nil {
@@ -337,6 +401,20 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteAvatar обрабатывает DELETE /api/v1/avatars/{avatarID}.
+//
+// @Summary	Удаление аватарки
+// @Description	Мягко удаляет свою аватарку и запускает асинхронное удаление файлов из хранилища.
+// @Tags		avatars
+// @Produce	json
+// @Param		avatarID	path		string	true	"Идентификатор аватарки (UUID)"
+// @Param		X-User-ID	header		string	true	"Идентификатор пользователя"
+// @Success	204			"Удалено"
+// @Failure	401			{object}	errorResponse
+// @Failure	403			{object}	errorResponse	"Чужая аватарка"
+// @Failure	404			{object}	errorResponse
+// @Failure	429			{object}	errorResponse
+// @Failure	500			{object}	errorResponse
+// @Router		/api/v1/avatars/{avatarID} [delete]
 func (h *Handler) deleteAvatar(w http.ResponseWriter, r *http.Request) {
 	err := h.avatars.Delete(r.Context(), chi.URLParam(r, "avatarID"), userIDFromContext(r.Context()))
 	if err != nil {
@@ -348,6 +426,19 @@ func (h *Handler) deleteAvatar(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteUserAvatar обрабатывает DELETE /api/v1/users/{userID}/avatar.
+//
+// @Summary	Удаление самой новой аватарки пользователя
+// @Tags		users
+// @Produce	json
+// @Param		userID		path		string	true	"Идентификатор пользователя"
+// @Param		X-User-ID	header		string	true	"Идентификатор пользователя"
+// @Success	204			"Удалено"
+// @Failure	401			{object}	errorResponse
+// @Failure	403			{object}	errorResponse	"Чужая аватарка"
+// @Failure	404			{object}	errorResponse
+// @Failure	429			{object}	errorResponse
+// @Failure	500			{object}	errorResponse
+// @Router		/api/v1/users/{userID}/avatar [delete]
 func (h *Handler) deleteUserAvatar(w http.ResponseWriter, r *http.Request) {
 	err := h.avatars.DeleteLatest(r.Context(), chi.URLParam(r, "userID"), userIDFromContext(r.Context()))
 	if err != nil {

@@ -1,0 +1,43 @@
+# Продакшен-окружение: helm install gophprofile . -f values-prod.yaml \
+#   --set secrets.DATABASE_DSN=... --set secrets.RABBITMQ_URL=...
+# БД и брокер внешние (managed), в кластере — только приложение и наблюдаемость.
+
+postgresql:
+  enabled: false
+
+rabbitmq:
+  enabled: false
+
+server:
+  replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+  ingress:
+    enabled: true
+    className: nginx
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    hosts:
+      - host: gophprofile.example.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls:
+      - secretName: gophprofile-tls
+        hosts:
+          - gophprofile.example.com
+
+worker:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 8
+
+# Секреты не хранятся в этом файле: передаются при установке через --set
+# или внешним контроллером (external-secrets/SOPS).
+# secrets:
+#   DATABASE_DSN: postgres://user:pass@managed-db:5432/gophprofile?sslmode=require
+#   RABBITMQ_URL: amqps://user:pass@managed-broker:5671/

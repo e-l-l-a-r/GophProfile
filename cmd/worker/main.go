@@ -11,6 +11,9 @@
 //	S3_ENDPOINT,      --s3-endpoint  адрес S3-хранилища без схемы
 //	S3_BUCKET,        --s3-bucket    бакет S3-хранилища (avatars)
 //	S3_USE_SSL,       --s3-use-ssl   HTTPS к S3-хранилищу (false)
+//	CB_ENABLED,           --cb-enabled             circuit breaker зависимостей (true)
+//	CB_FAILURE_THRESHOLD, --cb-failure-threshold   отказов до открытия предохранителя (5)
+//	CB_TIMEOUT,           --cb-timeout             пауза до пробных запросов (30s)
 //
 // Секреты задаются только окружением или файлом: DATABASE_DSN, RABBITMQ_URL,
 // S3_ACCESS_KEY, S3_SECRET_KEY.
@@ -29,6 +32,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/e-l-l-a-r/gophprofile/internal/broker"
+	"github.com/e-l-l-a-r/gophprofile/internal/circuitbreaker"
 	"github.com/e-l-l-a-r/gophprofile/internal/logger"
 	"github.com/e-l-l-a-r/gophprofile/internal/repository"
 	"github.com/e-l-l-a-r/gophprofile/internal/retry"
@@ -131,7 +135,15 @@ func run(ctx context.Context, args []string) (err error) {
 
 	policy := retry.Default()
 	policy.MaxAttempts = conf.MaxRetries
-	w := worker.New(pg, s3, policy, conf.Concurrency, lg)
+	cbConf := circuitbreaker.Config{
+		Enabled:          conf.CBEnabled,
+		FailureThreshold: uint32(conf.CBFailureThreshold),
+		Timeout:          conf.CBTimeout,
+	}
+	w := worker.New(
+		circuitbreaker.NewRepository(pg, cbConf, lg),
+		circuitbreaker.NewFileStorage(s3, cbConf, lg),
+		policy, conf.Concurrency, lg)
 
 	lg.Info("воркер запущен", zap.Int("handlers", conf.Concurrency), zap.Int("attempts", conf.MaxRetries))
 	err = w.Run(ctx, mq)

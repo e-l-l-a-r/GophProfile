@@ -15,6 +15,16 @@ type Server struct {
 	// ShutdownTimeout - время на корректное завершение: строка
 	// time.ParseDuration или число секунд.
 	ShutdownTimeout *Duration `json:"shutdown_timeout"`
+	// RateLimitRequests - общий лимит запросов API на IP за окно;
+	// 0 отключает лимит.
+	RateLimitRequests *int `json:"rate_limit_requests"`
+	// RateLimitWindow - окно общего лимита запросов.
+	RateLimitWindow *Duration `json:"rate_limit_window"`
+	// UploadRateLimitRequests - лимит загрузок на пользователя за окно;
+	// 0 отключает лимит.
+	UploadRateLimitRequests *int `json:"upload_rate_limit_requests"`
+	// UploadRateLimitWindow - окно лимита загрузок.
+	UploadRateLimitWindow *Duration `json:"upload_rate_limit_window"`
 }
 
 // Worker - настройки воркера асинхронной обработки, прочитанные из файла
@@ -47,4 +57,11 @@ type Infra struct {
 	S3Bucket *string `json:"s3_bucket"`
 	// S3UseSSL включает HTTPS при обращении к хранилищу.
 	S3UseSSL *bool `json:"s3_use_ssl"`
+	// CBEnabled включает circuit breaker для внешних зависимостей.
+	CBEnabled *bool `json:"cb_enabled"`
+	// CBFailureThreshold - число последовательных отказов до открытия
+	// предохранителя.
+	CBFailureThreshold *int `json:"cb_failure_threshold"`
+	// CBTimeout - пауза до пробных запросов в полуоткрытом состоянии.
+	CBTimeout *Duration `json:"cb_timeout"`
 }

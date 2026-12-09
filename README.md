@@ -1,340 +1,309 @@
-# Задачи первого этапа разработки GophProfile
-В этом спринте ваша цель — создать работающий MVP (Minimum Viable Product): сервис должен уметь принимать картинки, сохранять их и отдавать обратно.
-## 1. Реализовать ядро сервиса и REST API
-   Создать HTTP-сервер на Go (Echo/Chi), подключить PostgreSQL для хранения метаданных и S3 (MinIO) для файлов. Реализовать эндпоинты загрузки, получения и удаления аватарок, а также интегрировать готовый фронтенд.
+# GophProfile
 
-### 1.1 Пример API сервиса
-```go
-# Загрузка аватарки
-POST /api/v1/avatars
-Content-Type: multipart/form-data
-Headers: X-User-ID: string
+Сервис аватарок: принимает изображения, хранит оригиналы и миниатюры в S3,
+метаданные — в PostgreSQL, а тяжёлую работу (миниатюры, удаление файлов)
+выполняет асинхронно воркер через RabbitMQ. Техническое задание —
+[SPECIFICATION.md](SPECIFICATION.md).
 
-# Получение аватарки
-GET /api/v1/avatars/{avatar_id}
-GET /api/v1/users/{user_id}/avatar
+## Быстрый старт
 
-# Удаление аватарки
-DELETE /api/v1/avatars/{avatar_id}
-DELETE /api/v1/users/{user_id}/avatar
-Headers: X-User-ID: string
+Нужен только Docker:
 
-# Получение метаданных аватарки
-GET /api/v1/avatars/{avatar_id}/metadata
-
-# Список аватарок пользователя
-GET /api/v1/users/{user_id}/avatars
-
-# Проверка работоспособности
-GET /health
-
-# Веб-интерфейс
-GET /web/upload — форма загрузки
-POST /web/upload — обработка загрузки
-GET /web/gallery/{user_id} — галерея аватарок
+```sh
+docker compose -f deploy/docker/docker-compose.yml up -d --build   # или: make up
 ```
 
-### 1.2 Архитектура и инфраструктура
-Компоненты системы:
-- HTTP-сервер с REST API и веб-интерфейсом
-- Сервис обработки изображений
-- Брокер сообщений (RabbitMQ или Kafka на выбор)
-- База данных PostgreSQL для метаданных
-- S3-совместимое хранилище для файлов
-- Worker для асинхронной обработки
+| Адрес | Что там |
+|---|---|
+| http://localhost:8080/web/upload | форма загрузки |
+| http://localhost:8080/web/gallery/{user_id} | галерея пользователя |
+| http://localhost:8080/health | состояние компонентов |
+| http://localhost:15672 | RabbitMQ (gophprofile / gophprofile) |
+| http://localhost:9001 | консоль MinIO (gophprofile / gophprofile) |
 
-Возможная структура проекта:
-```
-avatars-service/
-├── cmd/
-│   ├── server/
-│   └── worker/
-├── internal/
-│   ├── api/
-│   ├── config/
-│   ├── domain/
-│   ├── handlers/
-│   ├── repository/
-│   ├── services/
-│   └── worker/
-├── pkg/
-├── web/
-├── migrations/
-├── docker/
-├── k8s/
-└── tests/
+Остановка: `make down`; с удалением данных — `docker compose -f deploy/docker/docker-compose.yml down -v`.
+
+## Деплой в Kubernetes
+
+Все компоненты — приложение, PostgreSQL, RabbitMQ, MinIO и стек наблюдаемости —
+упакованы в umbrella-чарт `deploy/helm/gophprofile`: свои шаблоны для приложения,
+зависимости bitnami и kube-prometheus-stack зафиксированы в `charts/`.
+Нужны кластер (minikube, Rancher Desktop, kind) и Helm 3.
+
+```sh
+# 1. Образ приложения — в container runtime кластера:
+nerdctl --namespace k8s.io build -t gophprofile:latest -f deploy/docker/Dockerfile .   # Rancher Desktop
+# minikube: docker build -t gophprofile:latest -f deploy/docker/Dockerfile . && minikube image load gophprofile:latest
+
+# 2. Установка. Локальный стенд (NodePort, по одной реплике):
+helm install gophprofile deploy/helm/gophprofile -f deploy/helm/gophprofile/values-dev.yaml
+# Дефолтная конфигурация (Ingress gophprofile.local, класс nginx):
+helm install gophprofile deploy/helm/gophprofile
 ```
 
-### 1.3 Технические требования
-Основной стек:
-- Go 1.21+
-- Echo/Chi для HTTP-роутинга
-- PostgreSQL для метаданных
-- MinIO/AWS S3 для хранения файлов
-- RabbitMQ или Kafka для очередей
-- Docker и Docker Compose
-- RabbitMQ: используйте exchange типа direct или topic
+После установки Helm печатает памятку с адресами и командами `kubectl port-forward`
+для приложения, Grafana, Prometheus, Alertmanager, Jaeger, MinIO и RabbitMQ;
+повторить её: `helm get notes gophprofile`.
 
+| Values | Окружение |
+|---|---|
+| `values.yaml` | дефолт: Ingress nginx, HPA выключен, реплики server=2/worker=1 |
+| `values-dev.yaml` | локальный стенд: NodePort без Ingress, по одной реплике, диски 2Gi |
+| `values-prod.yaml` | внешние БД и брокер, HPA включён, TLS Ingress; секреты передаются `--set` |
 
-База данных:
+- Миграции БД применяет Job `<release>-gophprofile-migrations` (hook
+  post-install/pre-upgrade, ждёт готовности PostgreSQL).
+- HPA по CPU/RAM: `--set server.autoscaling.enabled=true --set worker.autoscaling.enabled=true`
+  (пороги и границы реплик — в `server.autoscaling`/`worker.autoscaling`).
+- Для Ingress нужен контроллер: `minikube addons enable ingress`; хост
+  `gophprofile.local` добавьте в `/etc/hosts`. Лимит тела запроса — аннотация
+  `nginx.ingress.kubernetes.io/proxy-body-size: 10m`.
+- Поды приложения работают под non-root (uid 10001), сетевой трафик ограничен
+  NetworkPolicy; ServiceAccount не имеет прав Kubernetes API.
+- Удаление: `helm uninstall gophprofile`; PVC зависимостей остаются — при
+  необходимости удалите их вручную.
 
-PostgreSQL: таблицы для метаданных, индексы, миграции
-
-### 1.4 Функциональные требования
-API эндпоинты:
-
-1. POST /api/v1/avatars — загрузка аватарки
-   - Валидация формата (JPEG, PNG, WebP) — опционально
-   - Ограничение размера (до 10MB)
-   - Создание миниатюр (100x100, 300x300)
-   - Асинхронная обработка через брокер
+## Архитектура
 
 ```
-POST /api/v1/avatars
-Headers:
-  X-User-ID: string (required)
-  Content-Type: multipart/form-data
-Body:
-  file: binary (required, max 10MB)
-Response 201:
-{
-  "id": "uuid",
-  "user_id": "string",
-  "url": "string",
-  "status": "processing",
-  "created_at": "2024-01-01T00:00:00Z"
-}
-Response 400:
-{
-  "error": "Invalid file format",
-  "details": "Supported formats: jpeg, png, webp"
-}
-Response 413:
-{
-  "error": "File too large",
-  "max_size": 10485760
-}
+ браузер / клиент
+        │ HTTP
+        ▼
+ ┌─────────────┐  метаданные  ┌────────────┐
+ │   server    │─────────────▶│ PostgreSQL │◀──────┐
+ │ (cmd/server)│              └────────────┘       │
+ │             │  оригиналы   ┌────────────┐       │
+ │             │─────────────▶│  S3/MinIO  │◀──┐   │
+ └──────┬──────┘              └────────────┘   │   │
+        │ avatar.uploaded / avatar.deleted     │   │
+        ▼                                      │   │
+ ┌──────────────────┐                    ┌─────┴───┴───┐
+ │ RabbitMQ         │───────────────────▶│   worker    │
+ │ avatars.exchange │                    │(cmd/worker) │
+ └──────────────────┘                    └─────────────┘
 ```
 
-2. GET /api/v1/avatars/{id} — получение аватарки
-   - Поддержка query-параметров (размер, формат) — опционально
-   - Кеширование заголовков — опционально
-   - Content-Type в зависимости от формата
+**Загрузка.** Сервер проверяет формат по содержимому (JPEG, PNG, WebP) и
+размер (до 10 МиБ), создаёт запись в состоянии `uploading`, кладёт оригинал в
+S3, отмечает `uploaded` и публикует `avatar.uploaded`. Клиент сразу получает
+`201` со статусом `processing`. Воркер создаёт миниатюры 100x100 и 300x300 в
+формате оригинала и переводит обработку в `completed`.
+
+**Удаление.** Сервер мягко удаляет запись (`deleted_at`) и публикует
+`avatar.deleted` с ключами всех файлов; воркер удаляет их из S3.
+
+**Выдача.** Готовый файл нужного формата отдаётся из S3 потоком. Другой
+формат (`format=`) или ещё не созданная миниатюра строятся на лету. Ответы
+кешируются: `ETag`, `Cache-Control: max-age=86400`, `304 Not Modified`.
+
+**Надёжность.**
+- Брокер: direct-обменник `avatars.exchange`, устойчивые очереди
+  `avatars.uploaded` и `avatars.deleted`, сохраняемые сообщения, подтверждения
+  публикации. Сообщение, которое обработать не удалось, через
+  `avatars.dlx` попадает в очередь недоставленных `*.dlq`.
+- Идемпотентность воркера: у каждого сообщения уникальный `MessageId`,
+  обработанные запоминаются в `processed_messages`; перед работой проверяется
+  состояние аватарки; ключи миниатюр детерминированы.
+- Повторы: временные сбои (БД, S3, брокер) повторяются с экспоненциальной
+  задержкой и разбросом (`internal/retry`); постоянные ошибки (битое
+  изображение, нет оригинала) не повторяются.
+- Сервер и воркер завершаются корректно по `SIGTERM`/`SIGINT`: дожидаются
+  начатых запросов и обработок; прерванные сообщения возвращаются в очередь.
+- Circuit breaker (`internal/circuitbreaker`, sony/gobreaker) вокруг PostgreSQL,
+  S3 и публикации в RabbitMQ: после 5 инфраструктурных отказов подряд вызовы
+  отклоняются мгновенно на 30s, затем пробуются снова. Бизнес-ошибки (нет
+  аватарки, неверный формат) предохранитель не открывают; повторы брокера
+  считаются одним отказом. Настройки: `CB_ENABLED`, `CB_FAILURE_THRESHOLD`,
+  `CB_TIMEOUT`.
+- Rate limiting (`go-chi/httprate`) на API: 100 запросов/минуту на IP и
+  10 загрузок/минуту на `X-User-ID`; сверх лимита — `429` с `Retry-After`.
+  Счётчики живут в памяти пода: при N репликах фактический лимит до N× больше
+  (запросы распределяются между подами). Настройки: `RATE_LIMIT_REQUESTS`,
+  `RATE_LIMIT_WINDOW`, `UPLOAD_RATE_LIMIT_REQUESTS`, `UPLOAD_RATE_LIMIT_WINDOW`
+  (0 выключает).
+
+### Размещение в Kubernetes
+
 ```
-GET /api/v1/avatars/{avatar_id}?size=300x300&format=webp
-Parameters:
-  size: string (optional, values: "100x100", "300x300", "original")
-  format: string (optional, values: "jpeg", "png", "webp")
-Response 200:
-  Binary image data
-Headers:
-  Content-Type: image/jpeg|png|webp
-  Cache-Control: max-age=86400
-  ETag: "hash"
-Response 404:
-{
-  "error": "Avatar not found"
-}
-```
-
-3. Получение метаданных:
-```
-GET /api/v1/avatars/{avatar_id}/metadata
-Response 200:
-{
-  "id": "uuid",
-  "user_id": "string",
-  "file_name": "avatar.jpg",
-  "mime_type": "image/jpeg",
-  "size": 1024000,
-  "dimensions": {
-    "width": 1920,
-    "height": 1080
-  },
-  "thumbnails": [
-    {"size": "100x100", "url": "..."},
-    {"size": "300x300", "url": "..."}
-  ],
-  "created_at": "2024-01-01T00:00:00Z",
-  "updated_at": "2024-01-01T00:00:00Z"
-}
-```
-
-4. DELETE /api/v1/avatars/{id} — удаление аватарки
-   - Мягкое удаление в БД
-   - Асинхронное удаление из S3
-```
-DELETE /api/v1/avatars/{avatar_id}
-Headers:
-  X-User-ID: string (required)
-Response 204: No Content
-Response 403:
-{
-  "error": "Forbidden",
-  "details": "You can only delete your own avatars"
-}
-```
-
-5. GET /health
-   - healthcheck
-   - Проверка БД, S3, брокера
-   - JSON ответ со статусами компонентов
-
-Веб-интерфейс:
-- Форма загрузки (с drag&drop — опционально)
-- Превью изображения
-- Прогресс загрузки — опционально
-- Галерея аватарок пользователя
-
-[Фронтенд уже готов](https://github.com/e-l-l-a-r/GophProfileUI)
-
-### 1.5 Модель данных
-PostgreSQL схема — пример:
-```postgresql
-CREATE TABLE avatars (
-id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-user_id VARCHAR(255) NOT NULL,
-file_name VARCHAR(255) NOT NULL,
-mime_type VARCHAR(100) NOT NULL,
-size_bytes BIGINT NOT NULL,
-s3_key VARCHAR(500) NOT NULL,
-thumbnail_s3_keys JSONB,
-upload_status VARCHAR(50) DEFAULT 'uploading',
-processing_status VARCHAR(50) DEFAULT 'pending',
-created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-deleted_at TIMESTAMP WITH TIME ZONE
-);
-
-CREATE INDEX idx_avatars_user_id ON avatars(user_id) WHERE deleted_at IS NULL;
-CREATE INDEX idx_avatars_status ON avatars(upload_status, processing_status);
+                 Ingress (nginx, тело ≤ 10m)
+                      │
+                      ▼
+               Service: server ──▶ Deployment server ◀─ HPA (cpu/RAM)
+                                        │
+                     SQL / AMQP / S3    │ OTLP (трейсы, метрики, логи)
+              ┌───────────┬─────────────┤
+              ▼           ▼             ▼
+        PostgreSQL    RabbitMQ       otel-collector
+        (bitnami)     (bitnami)      ├─▶ Jaeger        (трейсы)
+              ▲           │          ├─▶ Loki          (логи, чанки в MinIO)
+              │           ▼          └─▶ :8889 ◀─ ServiceMonitor
+              │     Deployment worker ◀─ HPA      Prometheus
+              │     (consume, S3)                     │
+              └───────────────────────────────────────┤
+                                     Grafana ◀────────┘
+                          (дашборды GophProfile, алерты, Explore)
 ```
 
-## 2. Настроить асинхронную обработку изображений
-   Внедрить брокер сообщений RabbitMQ и реализовать Worker-сервис для фонового создания миниатюр и удаления файлов с учётом идемпотентности.
-   
-### 2.1 События для брокера:
-```go
-type AvatarUploadEvent struct {
-AvatarID   string `json:"avatar_id"`
-UserID     string `json:"user_id"`
-S3Key      string `json:"s3_key"`
-}
+NetworkPolicy разрешает server входящий трафик только от ingress-nginx, а
+исходящий — только к PostgreSQL, RabbitMQ, MinIO, коллектору и DNS; worker
+входящего трафика не принимает. Миграции выполняет Job-хук до раскатки подов.
 
-type AvatarProcessEvent struct {
-AvatarID   string            `json:"avatar_id"`
-Operations []ProcessingOp    `json:"operations"`
-}
+## API
 
-type AvatarDeleteEvent struct {
-AvatarID   string    `json:"avatar_id"`
-S3Keys     []string  `json:"s3_keys"`
-}
+| Метод и путь | Описание |
+|---|---|
+| `POST /api/v1/avatars` | загрузка, `multipart/form-data`, поле `file` (или `image`), заголовок `X-User-ID` |
+| `GET /api/v1/avatars/{id}` | изображение; `?size=100x100\|300x300\|original&format=jpeg\|png\|webp` |
+| `GET /api/v1/avatars/{id}/metadata` | метаданные |
+| `DELETE /api/v1/avatars/{id}` | удаление своей аватарки, заголовок `X-User-ID` |
+| `GET /api/v1/users/{user_id}/avatar` | самая новая аватарка пользователя (те же параметры) |
+| `DELETE /api/v1/users/{user_id}/avatar` | удаление самой новой аватарки, `X-User-ID` |
+| `GET /api/v1/users/{user_id}/avatars` | список аватарок с метаданными |
+| `GET /health` | `200`, если доступны БД, S3 и брокер, иначе `503` |
+| `GET /web/upload`, `POST /web/upload` | форма загрузки и её отправка (переход в галерею) |
+| `GET /web/gallery/{user_id}` | галерея |
+
+Пример:
+
+```sh
+curl -H 'X-User-ID: alice' -F file=@avatar.png http://localhost:8080/api/v1/avatars
+# {"id":"…","user_id":"alice","url":"/api/v1/avatars/…","status":"processing","created_at":"…"}
+
+curl -o thumb.webp 'http://localhost:8080/api/v1/avatars/<id>?size=300x300&format=webp'
 ```
 
-### 2.2 Идемпотентность:
-- Используйте уникальные идентификаторы сообщений
-- Проверяйте статус обработки перед выполнением операций
-- Реализуйте retry с экспоненциальным backoff
+Ошибки возвращаются в JSON: `{"error": "...", "details": "..."}`
+(`400`, `401` без `X-User-ID`, `403`, `404`, `413` с `max_size`, `429` при
+превышении лимита частоты запросов).
 
-### 2.3 Примеры:
-```go
-// Пример отправки события после загрузки
-func (s *AvatarService) PublishUploadEvent(avatarID, userID, s3Key string) error {
-event := AvatarUploadEvent{
-AvatarID: avatarID,
-UserID:   userID,
-S3Key:    s3Key,
-}
+Интерактивная документация: `/swagger/index.html` (OpenAPI 2.0). Спека
+генерируется из аннотаций обработчиков: `make swagger` → `docs/swagger`.
 
-    // Для RabbitMQ
-    return s.publisher.Publish(
-        "avatars.exchange",     // exchange
-        "avatar.uploaded",       // routing key
-        event,
-    )
-    
-    // Для Kafka
-    return s.producer.Send(&sarama.ProducerMessage{
-        Topic: "avatar-events",
-        Key:   sarama.StringEncoder(avatarID),
-        Value: sarama.JSONEncoder(event),
-    })
-}
+## Настройка
 
-// Пример обработки события в worker
-func (w *Worker) HandleUploadEvent(event AvatarUploadEvent) error {
-// Получаем метаданные из БД
-avatar, err := w.repo.GetAvatar(event.AvatarID)
-if err != nil {
-return err
-}
+Приоритет источников: переменная окружения → флаг → JSON-файл (`-c`/`CONFIG`)
+→ значение по умолчанию. Секреты задаются только окружением или файлом.
 
-    // Загружаем оригинал из S3
-    image, err := w.s3.Download(event.S3Key)
-    if err != nil {
-        return err
-    }
-    
-    // Создаем миниатюры
-    thumbnails := []struct{
-        size string
-        data []byte
-    }{
-        {"100x100", w.resizer.Resize(image, 100, 100)},
-        {"300x300", w.resizer.Resize(image, 300, 300)},
-    }
-    
-    // Сохраняем миниатюры в S3
-    for _, thumb := range thumbnails {
-        key := fmt.Sprintf("thumbnails/%s/%s.jpg", event.AvatarID, thumb.size)
-        if err := w.s3.Upload(key, thumb.data); err != nil {
-            return err
-        }
-    }
-    
-    // Обновляем статус в БД
-    return w.repo.UpdateProcessingStatus(event.AvatarID, "completed")
-}
-```
-## 3. Обеспечить качество и контейнеризацию сервиса
-   Написать unit-тесты (покрытие >50%) и упаковать приложение в Docker-образы, настроив запуск окружения через Docker Compose.
-   
-## 3.1 Тестирование
-   Unit-тесты:
-   - Обработчики HTTP
-   - Сервисные слои
-   - Репозитории
-   - Утилиты для работы с изображениями
-   - Инструменты:
-   - go test для unit-тестов
-   - testify/suite для интеграционных тестов
-   - testcontainers-go для тест-окружения
-   - golangci-lint для статического анализа
+| Окружение | Флаг | По умолчанию | Сервер | Воркер |
+|---|---|---|:-:|:-:|
+| `ADDRESS` | `-a, --address` | `localhost:8080` | ✓ | |
+| `LOG_LEVEL` | `-l, --log-level` | `info` | ✓ | ✓ |
+| `MAX_UPLOAD_SIZE` | `--max-upload-size` | `10485760` | ✓ | |
+| `SHUTDOWN_TIMEOUT` | `--shutdown-timeout` | `15s` | ✓ | |
+| `CONCURRENCY` | `--concurrency` | `4` | | ✓ |
+| `MAX_RETRIES` | `--max-retries` | `5` | | ✓ |
+| `S3_ENDPOINT` | `--s3-endpoint` | — | ✓ | ✓ |
+| `S3_BUCKET` | `--s3-bucket` | `avatars` | ✓ | ✓ |
+| `S3_USE_SSL` | `--s3-use-ssl` | `false` | ✓ | ✓ |
+| `DATABASE_DSN` | — | — | ✓ | ✓ |
+| `RABBITMQ_URL` | — | — | ✓ | ✓ |
+| `S3_ACCESS_KEY`, `S3_SECRET_KEY` | — | — | ✓ | ✓ |
+| `RATE_LIMIT_REQUESTS` | `--rate-limit-requests` | `100` | ✓ | |
+| `RATE_LIMIT_WINDOW` | `--rate-limit-window` | `1m` | ✓ | |
+| `UPLOAD_RATE_LIMIT_REQUESTS` | `--upload-rate-limit-requests` | `10` | ✓ | |
+| `UPLOAD_RATE_LIMIT_WINDOW` | `--upload-rate-limit-window` | `1m` | ✓ | |
+| `CB_ENABLED` | `--cb-enabled` | `true` | ✓ | ✓ |
+| `CB_FAILURE_THRESHOLD` | `--cb-failure-threshold` | `5` | ✓ | ✓ |
+| `CB_TIMEOUT` | `--cb-timeout` | `30s` | ✓ | ✓ |
 
-## 3.2 Докеризация
-   Dockerfile (multi-stage build):
-```dockerfile
-# Build stage
-FROM golang:1.21-alpine AS builder
-WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o server ./cmd/server
-RUN CGO_ENABLED=0 GOOS=linux go build -o worker ./cmd/worker
+Миграции применяются автоматически при старте сервера и воркера. Провести
+миграцию отдельно можно командой `migrate` (её использует Helm-задание перед
+установкой и обновлением): ей нужны только `DATABASE_DSN` и, необязательно,
+`LOG_LEVEL`.
 
-# Runtime stage
-FROM alpine:latest
-RUN apk --no-cache add ca-certificates tzdata
-WORKDIR /root/
-COPY --from=builder /app/server .
-COPY --from=builder /app/worker .
-COPY --from=builder /app/web ./web/
+## Разработка
+
+Go 1.26 и компилятор C (cgo нужен для кодирования WebP). Если `go` не в
+`PATH`, передайте путь: `make test GO=/path/to/go`.
+
+```sh
+docker compose -f deploy/docker/docker-compose.yml up -d postgres rabbitmq minio   # только окружение
+make build                                     # bin/server, bin/worker, bin/migrate
 ```
 
-Docker Compose для разработки:
-- Приложение (server + worker)
-- PostgreSQL
-- RabbitMQ
-- MinIO
+| Команда | Что делает |
+|---|---|
+| `make all` | `fmt`, `vet`, `lint`, `test` |
+| `make test` | юнит-тесты с `-race` |
+| `make test-integration` | интеграционные и сквозные тесты на testcontainers (нужен Docker) |
+| `make cover` | покрытие юнит-тестами с порогом `COVER_MIN=50` |
+| `make lint` / `make lint-strict` | мультичекер `cmd/staticlint` (strict — с shadow и fieldalignment) |
+| `make golangci` | golangci-lint по `.golangci.yml` в Docker |
+| `make mocks` | генерация моков mockery по `.mockery.yaml` |
+| `make swagger` | генерирует OpenAPI-спеку из аннотаций в `docs/swagger` |
+
+Структура:
+
+```
+cmd/server        HTTP-сервер (fx, graceful shutdown)
+cmd/worker        воркер асинхронной обработки
+cmd/migrate       мигратор базы данных (команда migrate)
+cmd/staticlint    мультичекер статического анализа
+internal/domain   модель: аватарка, статусы, события, ошибки
+internal/service  бизнес-логика аватарок
+internal/handler  REST API, веб-интерфейс, /health, middleware
+internal/worker   обработчики событий
+internal/repository  PostgreSQL
+internal/storage  S3 (MinIO)
+internal/broker   RabbitMQ: топология, публикация, потребление
+internal/imageproc   форматы, проверка, миниатюры, перекодирование
+internal/retry    повторы с экспоненциальной задержкой
+internal/config, internal/logger
+migrations        SQL-миграции (встроены в бинарники)
+web               страница загрузки (GophProfileUI) и шаблоны галереи
+tests/e2e         сквозные тесты
+```
+
+Образ MinIO: официальные `minio/minio` удалены с Docker Hub, поэтому
+используется совместимая сборка из исходников `pgsty/minio`.
+
+## Наблюдаемость
+
+Стек поднимается вместе с сервисом (`make up`). Приложение
+отправляет трейсы, метрики и логи по OTLP в OpenTelemetry Collector.
+В Kubernetes тот же стек разворачивает чарт (см. «Деплой в Kubernetes»);
+доступ к UI — через `kubectl port-forward`, готовые команды печатает
+`helm get notes gophprofile`.
+
+| Сервис | Адрес | Назначение |
+|---|---|---|
+| Grafana | http://localhost:3000 (admin/admin) | дашборды, алерты, поиск логов |
+| Prometheus | http://localhost:9090 | метрики |
+| Jaeger | http://localhost:16686 | трейсы и карта зависимостей |
+| Loki | http://localhost:3100 | логи (в Grafana — источник Loki) |
+
+**Трейсы.** Спаны HTTP, PostgreSQL, S3 и RabbitMQ; контекст передаётся в заголовках
+сообщений, поэтому трейс продолжается в воркере. Клиентские спаны несут `peer.service`.
+
+**Метрики** (в Prometheus имена получают суффиксы `_total`, `_seconds`, `_bytes`):
+
+- HTTP: `http_server_request_duration_seconds_*` с метками `http_route` и `http_response_status_code`;
+- бизнес: `avatars_uploads_total{status}`, `avatars_upload_duration_seconds{status}`,
+  `avatars_deletes_total`, `avatars_processing_total{operation,status}`, `avatars_storage_bytes`
+  (общий размер; `user_id` в метки не выносится из-за высокой кардинальности);
+- инфраструктура: `db_client_connections_*`, `rabbitmq_queue_depth{queue}`, `rabbitmq_queue_consumers{queue}`;
+- circuit breaker: `circuit_breaker_state{dependency}` (0 closed, 1 half-open, 2 open).
+
+В Kubernetes метрики собирает Prometheus через ServiceMonitor с эндпоинта
+`otel-collector:8889` (prometheus-exporter коллектора): приложение отдаёт
+метрики OTLP-push'ем, отдельного `/metrics` у него нет.
+
+**Логи.** JSON в stdout и OTLP в Loki. Записи, сделанные через `log.Ctx(ctx)`, содержат
+`trace_id` и `span_id`; в Grafana поле `trace_id` ведёт в Jaeger.
+
+**Дашборды** (`deploy/docker/grafana`, в чарте — `deploy/helm/gophprofile/files/grafana`,
+папка GophProfile): Service Overview, RED, Resource Utilization, Business KPIs, Logs.
+В Kubernetes они доставляются ConfigMap'ами с меткой `grafana_dashboard: "1"`,
+источники Loki/Jaeger — ConfigMap'ом с меткой `grafana_datasource: "1"`.
+
+**Алерты** (`deploy/docker/grafana`, Grafana Alerting): доля 5xx, p95,
+глубина очереди, сообщения в DLQ, ошибки загрузки, ошибки в логах. Получатели
+уведомлений не настроены — алерты видны в интерфейсе Grafana. В Kubernetes
+правила монтируются из ConfigMap `gophprofile-alerting`; сработавшие алерты
+видны также в Alertmanager.
+
+**Связь логов с HTTP-запросом.** Лог воркера об обработке аватарки и лог
+исходного HTTP-запроса несут один `trace_id` (разные `span_id`): контекст
+передаётся через заголовки сообщения RabbitMQ. В Grafana на дашборде Logs
+введите `trace_id` в поле «Поиск» — увидите записи сервера и воркера по одной
+загрузке; ссылка `trace_id` ведёт в трейс Jaeger.
