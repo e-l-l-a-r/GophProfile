@@ -9,6 +9,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/httprate"
+	httpSwagger "github.com/swaggo/http-swagger/v2"
+
+	_ "github.com/e-l-l-a-r/gophprofile/docs/swagger" // регистрация OpenAPI-спеки для /swagger
 
 	"github.com/e-l-l-a-r/gophprofile/internal/domain"
 	"github.com/e-l-l-a-r/gophprofile/internal/logger"
@@ -39,6 +43,18 @@ type Config struct {
 	MaxUploadSize int64
 	// HealthTimeout - время на проверку одного компонента.
 	HealthTimeout time.Duration
+	// RateLimit - ограничения частоты запросов API.
+	RateLimit RateLimitConfig
+}
+
+// RateLimitConfig - лимиты частоты запросов: общий для API по IP и отдельный,
+// более строгий, для загрузки аватарок по X-User-ID. Requests <= 0 отключает
+// соответствующий лимит.
+type RateLimitConfig struct {
+	Requests       int
+	Window         time.Duration
+	UploadRequests int
+	UploadWindow   time.Duration
 }
 
 // Handler - HTTP-интерфейс сервиса аватарок.
@@ -60,11 +76,15 @@ func (h *Handler) Routes() *chi.Mux {
 	r.Use(traceRoute, middleware.RequestID, requestLogger(h.log), recoverer(h.log))
 
 	r.Get("/health", h.health)
+	r.Get("/swagger/*", httpSwagger.WrapHandler)
 	h.webRoutes(r)
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(rateLimiter(h.conf.RateLimit.Requests, h.conf.RateLimit.Window, httprate.KeyByRealIP))
+		uploadLimit := rateLimiter(h.conf.RateLimit.UploadRequests, h.conf.RateLimit.UploadWindow, uploadKey)
+
 		r.Route("/avatars", func(r chi.Router) {
-			r.With(requireUserID).Post("/", h.upload)
+			r.With(requireUserID, uploadLimit).Post("/", h.upload)
 			r.Get("/{avatarID}", h.image)
 			r.Get("/{avatarID}/metadata", h.metadata)
 			r.With(requireUserID).Delete("/{avatarID}", h.deleteAvatar)

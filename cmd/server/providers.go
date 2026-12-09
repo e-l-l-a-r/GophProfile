@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/e-l-l-a-r/gophprofile/internal/broker"
+	"github.com/e-l-l-a-r/gophprofile/internal/circuitbreaker"
 	"github.com/e-l-l-a-r/gophprofile/internal/handler"
 	"github.com/e-l-l-a-r/gophprofile/internal/logger"
 	"github.com/e-l-l-a-r/gophprofile/internal/repository"
@@ -133,11 +134,19 @@ func provideInfra(lc fx.Lifecycle, conf Config, log *logger.Logger) (infra, erro
 		},
 	})
 
+	cbConf := circuitbreaker.Config{
+		Enabled:          conf.CBEnabled,
+		FailureThreshold: uint32(conf.CBFailureThreshold),
+		Timeout:          conf.CBTimeout,
+	}
+
 	return infra{
-		Repository: pg,
-		Files:      s3,
-		Publisher:  mq,
-		Checkers:   map[string]handler.Checker{"database": pg, "storage": s3, "broker": mq},
+		Repository: circuitbreaker.NewRepository(pg, cbConf, log),
+		Files:      circuitbreaker.NewFileStorage(s3, cbConf, log),
+		Publisher:  circuitbreaker.NewPublisher(mq, cbConf, log),
+		// Проверки /health идут напрямую: состояние зависимостей видно
+		// независимо от положения предохранителя.
+		Checkers: map[string]handler.Checker{"database": pg, "storage": s3, "broker": mq},
 	}, nil
 }
 
@@ -197,6 +206,12 @@ func provideRouter(provider *metric.MeterProvider, avatars *service.AvatarServic
 		Checkers:      checkers,
 		MaxUploadSize: conf.MaxUploadSize,
 		HealthTimeout: healthTimeout,
+		RateLimit: handler.RateLimitConfig{
+			Requests:       conf.RateLimitRequests,
+			Window:         conf.RateLimitWindow,
+			UploadRequests: conf.UploadRateLimitRequests,
+			UploadWindow:   conf.UploadRateLimitWindow,
+		},
 	}, log).Routes()
 	return otelhttp.NewHandler(router, "gophprofile-server",
 		otelhttp.WithMeterProvider(provider),

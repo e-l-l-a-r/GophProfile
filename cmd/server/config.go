@@ -23,23 +23,44 @@ const (
 	defaultShutdownTimeout = 15 * time.Second
 	// defaultS3Bucket - бакет хранилища файлов по умолчанию.
 	defaultS3Bucket = "avatars"
+	// defaultRateLimitRequests - общий лимит запросов API на IP за окно.
+	defaultRateLimitRequests = 100
+	// defaultRateLimitWindow - окно общего лимита запросов.
+	defaultRateLimitWindow = time.Minute
+	// defaultUploadRateLimitRequests - лимит загрузок на пользователя за окно.
+	defaultUploadRateLimitRequests = 10
+	// defaultUploadRateLimitWindow - окно лимита загрузок.
+	defaultUploadRateLimitWindow = time.Minute
+	// defaultCBEnabled - circuit breaker включён по умолчанию.
+	defaultCBEnabled = true
+	// defaultCBFailureThreshold - отказов до открытия предохранителя.
+	defaultCBFailureThreshold = 5
+	// defaultCBTimeout - пауза до пробных запросов.
+	defaultCBTimeout = 30 * time.Second
 )
 
 // envConfig - настройки, прочитанные из переменных окружения. Указатели
 // позволяют отличить незаданную переменную (nil) от заданной нулевым значением.
 type envConfig struct {
-	MaxUploadSize   *int64         `env:"MAX_UPLOAD_SIZE"`
-	ShutdownTimeout *time.Duration `env:"SHUTDOWN_TIMEOUT"`
-	S3UseSSL        *bool          `env:"S3_USE_SSL"`
-	Address         string         `env:"ADDRESS"`
-	LogLevel        string         `env:"LOG_LEVEL"`
-	DatabaseDSN     string         `env:"DATABASE_DSN"`
-	RabbitMQURL     string         `env:"RABBITMQ_URL"`
-	S3Endpoint      string         `env:"S3_ENDPOINT"`
-	S3AccessKey     string         `env:"S3_ACCESS_KEY"`
-	S3SecretKey     string         `env:"S3_SECRET_KEY"`
-	S3Bucket        string         `env:"S3_BUCKET"`
-	ConfigPath      string         `env:"CONFIG"`
+	MaxUploadSize           *int64         `env:"MAX_UPLOAD_SIZE"`
+	ShutdownTimeout         *time.Duration `env:"SHUTDOWN_TIMEOUT"`
+	S3UseSSL                *bool          `env:"S3_USE_SSL"`
+	RateLimitRequests       *int           `env:"RATE_LIMIT_REQUESTS"`
+	RateLimitWindow         *time.Duration `env:"RATE_LIMIT_WINDOW"`
+	UploadRateLimitRequests *int           `env:"UPLOAD_RATE_LIMIT_REQUESTS"`
+	UploadRateLimitWindow   *time.Duration `env:"UPLOAD_RATE_LIMIT_WINDOW"`
+	CBEnabled               *bool          `env:"CB_ENABLED"`
+	CBFailureThreshold      *int           `env:"CB_FAILURE_THRESHOLD"`
+	CBTimeout               *time.Duration `env:"CB_TIMEOUT"`
+	Address                 string         `env:"ADDRESS"`
+	LogLevel                string         `env:"LOG_LEVEL"`
+	DatabaseDSN             string         `env:"DATABASE_DSN"`
+	RabbitMQURL             string         `env:"RABBITMQ_URL"`
+	S3Endpoint              string         `env:"S3_ENDPOINT"`
+	S3AccessKey             string         `env:"S3_ACCESS_KEY"`
+	S3SecretKey             string         `env:"S3_SECRET_KEY"`
+	S3Bucket                string         `env:"S3_BUCKET"`
+	ConfigPath              string         `env:"CONFIG"`
 }
 
 // Config - итоговые настройки сервера после разрешения приоритета окружения,
@@ -48,18 +69,25 @@ type envConfig struct {
 // Config содержит секреты (DatabaseDSN, RabbitMQURL, S3SecretKey): не выводите
 // его в лог целиком.
 type Config struct {
-	Address         string
-	LogLevel        string
-	DatabaseDSN     string
-	RabbitMQURL     string
-	S3Endpoint      string
-	S3AccessKey     string
-	S3SecretKey     string
-	S3Bucket        string
-	ConfigPath      string
-	MaxUploadSize   int64
-	ShutdownTimeout time.Duration
-	S3UseSSL        bool
+	Address                 string
+	LogLevel                string
+	DatabaseDSN             string
+	RabbitMQURL             string
+	S3Endpoint              string
+	S3AccessKey             string
+	S3SecretKey             string
+	S3Bucket                string
+	ConfigPath              string
+	MaxUploadSize           int64
+	ShutdownTimeout         time.Duration
+	S3UseSSL                bool
+	RateLimitRequests       int
+	RateLimitWindow         time.Duration
+	UploadRateLimitRequests int
+	UploadRateLimitWindow   time.Duration
+	CBEnabled               bool
+	CBFailureThreshold      int
+	CBTimeout               time.Duration
 }
 
 // getConfig собирает настройки и проверяет их корректность. Сообщения об
@@ -99,6 +127,13 @@ func parseConfig(args []string, output io.Writer) (Config, error) {
 	flagS3Endpoint := fs.String("s3-endpoint", "", "адрес S3-хранилища без схемы (host:port)")
 	flagS3Bucket := fs.String("s3-bucket", defaultS3Bucket, "бакет S3-хранилища")
 	flagS3UseSSL := fs.Bool("s3-use-ssl", false, "обращаться к S3-хранилищу по HTTPS")
+	flagRateLimit := fs.Int("rate-limit-requests", defaultRateLimitRequests, "общий лимит запросов API на IP за окно (0 - выключить)")
+	flagRateWindow := fs.Duration("rate-limit-window", defaultRateLimitWindow, "окно общего лимита запросов")
+	flagUploadRate := fs.Int("upload-rate-limit-requests", defaultUploadRateLimitRequests, "лимит загрузок на пользователя за окно (0 - выключить)")
+	flagUploadWindow := fs.Duration("upload-rate-limit-window", defaultUploadRateLimitWindow, "окно лимита загрузок")
+	flagCBEnabled := fs.Bool("cb-enabled", defaultCBEnabled, "circuit breaker для внешних зависимостей")
+	flagCBThreshold := fs.Int("cb-failure-threshold", defaultCBFailureThreshold, "последовательных отказов до открытия предохранителя")
+	flagCBTimeout := fs.Duration("cb-timeout", defaultCBTimeout, "пауза до пробных запросов предохранителя")
 	flagConfig := fs.StringP("config", "c", "", "путь к файлу конфигурации в формате JSON")
 
 	fs.Usage = func() {
@@ -141,6 +176,20 @@ func parseConfig(args []string, output io.Writer) (Config, error) {
 			fs.Changed("max-upload-size"), *flagMaxUpload, fileConf.MaxUploadSize),
 		ShutdownTimeout: config.ResolveDuration(envConf.ShutdownTimeout,
 			fs.Changed("shutdown-timeout"), *flagShutdown, fileConf.ShutdownTimeout),
+		RateLimitRequests: config.ResolveNumber(envConf.RateLimitRequests,
+			fs.Changed("rate-limit-requests"), *flagRateLimit, fileConf.RateLimitRequests),
+		RateLimitWindow: config.ResolveDuration(envConf.RateLimitWindow,
+			fs.Changed("rate-limit-window"), *flagRateWindow, fileConf.RateLimitWindow),
+		UploadRateLimitRequests: config.ResolveNumber(envConf.UploadRateLimitRequests,
+			fs.Changed("upload-rate-limit-requests"), *flagUploadRate, fileConf.UploadRateLimitRequests),
+		UploadRateLimitWindow: config.ResolveDuration(envConf.UploadRateLimitWindow,
+			fs.Changed("upload-rate-limit-window"), *flagUploadWindow, fileConf.UploadRateLimitWindow),
+		CBEnabled: config.ResolveBool(envConf.CBEnabled,
+			fs.Changed("cb-enabled"), *flagCBEnabled, fileConf.CBEnabled),
+		CBFailureThreshold: config.ResolveNumber(envConf.CBFailureThreshold,
+			fs.Changed("cb-failure-threshold"), *flagCBThreshold, fileConf.CBFailureThreshold),
+		CBTimeout: config.ResolveDuration(envConf.CBTimeout,
+			fs.Changed("cb-timeout"), *flagCBTimeout, fileConf.CBTimeout),
 	}, nil
 }
 
@@ -171,6 +220,24 @@ func (c Config) validate() error {
 	}
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("время на завершение должно быть положительным"))
+	}
+	if c.RateLimitRequests < 0 {
+		errs = append(errs, errors.New("лимит запросов не может быть отрицательным"))
+	}
+	if c.RateLimitRequests > 0 && c.RateLimitWindow <= 0 {
+		errs = append(errs, errors.New("окно лимита запросов должно быть положительным"))
+	}
+	if c.UploadRateLimitRequests < 0 {
+		errs = append(errs, errors.New("лимит загрузок не может быть отрицательным"))
+	}
+	if c.UploadRateLimitRequests > 0 && c.UploadRateLimitWindow <= 0 {
+		errs = append(errs, errors.New("окно лимита загрузок должно быть положительным"))
+	}
+	if c.CBEnabled && c.CBFailureThreshold <= 0 {
+		errs = append(errs, errors.New("порог отказов circuit breaker должен быть положительным"))
+	}
+	if c.CBEnabled && c.CBTimeout <= 0 {
+		errs = append(errs, errors.New("пауза circuit breaker должна быть положительной"))
 	}
 
 	return errors.Join(errs...)

@@ -1,0 +1,85 @@
+GophProfile {{ .Chart.AppVersion }} установлен в namespace «{{ .Release.Namespace }}» как релиз «{{ .Release.Name }}».
+
+== Приложение ==
+{{- if .Values.server.ingress.enabled }}
+Доступ через Ingress:
+{{- range .Values.server.ingress.hosts }}
+  http{{ if $.Values.server.ingress.tls }}s{{ end }}://{{ .host }}{{ (first .paths).path }}
+{{- end }}
+{{- if not .Values.server.ingress.tls }}
+Для minikube: добавьте «$(minikube ip)  {{ (first .Values.server.ingress.hosts).host }}» в /etc/hosts
+и включите аддон: minikube addons enable ingress
+{{- end }}
+{{- else if contains "NodePort" .Values.service.type }}
+{{- if .Values.service.nodePort }}
+  http://localhost:{{ .Values.service.nodePort }}
+Rancher Desktop: NodePort проброшен на localhost; minikube: http://$(minikube ip):{{ .Values.service.nodePort }};
+в прочих кластерах — по IP узла: http://<node-ip>:{{ .Values.service.nodePort }}.
+{{- else }}
+Порт назначен автоматически; узнайте его и откройте приложение:
+  export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "gophprofile.fullname" . }}-server)
+  echo http://localhost:$NODE_PORT
+{{- end }}
+Если адрес недоступен с хоста, пробросьте порт напрямую:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "gophprofile.fullname" . }}-server {{ .Values.service.port }}:{{ .Values.service.port }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "gophprofile.fullname" . }}-server {{ .Values.service.port }}:{{ .Values.service.port }}
+  echo "http://127.0.0.1:{{ .Values.service.port }}"
+{{- end }}
+
+Точки входа: /web — веб-интерфейс, /api/v1 — REST API, /health — проверка живости.
+
+Полезные команды:
+  kubectl --namespace {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=server -f
+  kubectl --namespace {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=worker -f
+  kubectl --namespace {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+Миграции БД применяются автоматически Job'ой {{ include "gophprofile.fullname" . }}-migrations (hook post-install/pre-upgrade).
+{{- if .Values.monitoring.enabled }}
+{{- /* fullname стека обрезается до 26 символов — считаем его тем же хелпером, что и сам чарт */}}
+{{- $stack := include "kube-prometheus-stack.fullname" (dict "Chart" (dict "Name" "kube-prometheus-stack") "Release" .Release "Values" (index .Values "kube-prometheus-stack")) }}
+{{- $grafanaType := dig "service" "type" "ClusterIP" (index .Values "kube-prometheus-stack" "grafana") }}
+{{- $grafanaNodePort := dig "service" "nodePort" "" (index .Values "kube-prometheus-stack" "grafana") }}
+
+== Наблюдаемость ==
+Grafana — дашборды GophProfile, логи Loki, трейсы Jaeger (Explore):
+{{- if and (eq $grafanaType "NodePort") $grafanaNodePort }}
+  http://localhost:{{ $grafanaNodePort }}  (admin / {{ index .Values "kube-prometheus-stack" "grafana" "adminPassword" }})
+  Rancher Desktop: NodePort на localhost; minikube: http://$(minikube ip):{{ $grafanaNodePort }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-grafana 3000:80
+  http://localhost:3000  (admin / {{ index .Values "kube-prometheus-stack" "grafana" "adminPassword" }})
+{{- end }}
+
+Prometheus — метрики и таргеты:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ $stack }}-prometheus 9090:9090
+  http://localhost:9090/targets
+
+Alertmanager — сработавшие алерты:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ $stack }}-alertmanager 9093:9093
+  http://localhost:9093
+
+Jaeger — поиск трейсов:
+{{- if and (eq .Values.jaeger.service.type "NodePort") .Values.jaeger.service.nodePort }}
+  http://localhost:{{ .Values.jaeger.service.nodePort }}
+  Rancher Desktop: NodePort на localhost; minikube: http://$(minikube ip):{{ .Values.jaeger.service.nodePort }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "gophprofile.fullname" . }}-jaeger 16686:16686
+  http://localhost:16686
+{{- end }}
+
+Loki — своего UI нет; логи смотреть в Grafana → Explore → datasource Loki
+(например, {service_name="gophprofile-server"}). Прямой API при необходимости:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "gophprofile.fullname" . }}-loki 3100:3100
+{{- end }}
+
+== Инфраструктура ==
+{{- if .Values.minio.enabled }}
+MinIO Console — бакеты avatars/loki:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-minio 9001:9001
+  http://localhost:9001  ({{ .Values.minio.auth.rootUser }} / {{ .Values.minio.auth.rootPassword }})
+{{- end }}
+{{- if .Values.rabbitmq.enabled }}
+RabbitMQ Management — очереди и потребители:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-rabbitmq 15672:15672
+  http://localhost:15672  ({{ .Values.rabbitmq.auth.username }} / {{ .Values.rabbitmq.auth.password }})
+{{- end }}
