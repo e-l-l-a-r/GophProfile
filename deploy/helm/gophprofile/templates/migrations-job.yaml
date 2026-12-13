@@ -33,4 +33,4 @@ spec:
           {{- end }}
           envFrom:
             - secretRef:
-                name: {{ include "gophprofile.fullname" . }}-secrets
+                name: {{ include "gophprofile.secretName" . }}

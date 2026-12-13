@@ -18,6 +18,10 @@ jaeger:
     type: NodePort
     nodePort: 30686
 
+config:
+  # Pod CIDR кластера k3s (Rancher Desktop): доверяем X-Forwarded-For от traefik.
+  TRUSTED_PROXIES: "10.42.0.0/16"
+
 server:
   replicas: 1
   ingress:

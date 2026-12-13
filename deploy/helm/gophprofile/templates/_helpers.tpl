@@ -62,6 +62,15 @@ Create the name of the service account to use
 {{- end }}
 
 {{/*
+Имя Secret с секретами приложения. Если задан existingSecret (заранее созданный
+в кластере — external-secrets, SOPS, kubectl), чарт свой Secret не создаёт:
+секреты не попадают в values релиза и историю команд.
+*/}}
+{{- define "gophprofile.secretName" -}}
+{{- default (printf "%s-secrets" (include "gophprofile.fullname" .)) .Values.existingSecret }}
+{{- end }}
+
+{{/*
 Вызов: include "gophprofile.componentLabels" (dict "root" $ "component" "server").
 root — корневой контекст: внутри хелпера точка — словарь, а вложенным
 labels нужны .Chart/.Release/.Values.

@@ -49,7 +49,7 @@ helm install gophprofile deploy/helm/gophprofile
 |---|---|
 | `values.yaml` | дефолт: Ingress nginx, HPA выключен, реплики server=2/worker=1 |
 | `values-dev.yaml` | локальный стенд: NodePort без Ingress, по одной реплике, диски 2Gi |
-| `values-prod.yaml` | внешние БД и брокер, HPA включён, TLS Ingress; секреты передаются `--set` |
+| `values-prod.yaml` | внешние БД и брокер, HPA включён, TLS Ingress; секреты — через заранее созданный Secret |
 
 - Миграции БД применяет Job `<release>-gophprofile-migrations` (hook
   post-install/pre-upgrade, ждёт готовности PostgreSQL).
@@ -57,11 +57,34 @@ helm install gophprofile deploy/helm/gophprofile
   (пороги и границы реплик — в `server.autoscaling`/`worker.autoscaling`).
 - Для Ingress нужен контроллер: `minikube addons enable ingress`; хост
   `gophprofile.local` добавьте в `/etc/hosts`. Лимит тела запроса — аннотация
-  `nginx.ingress.kubernetes.io/proxy-body-size: 10m`.
+  `nginx.ingress.kubernetes.io/proxy-body-size: 11m`: она относится ко всему
+  телу, а файл в 10 МиБ несёт ещё границы multipart, поэтому лимит с запасом.
+  Размер самого файла (10 МиБ) проверяет приложение и отвечает `413` с `max_size`.
+- За Ingress IP клиента берётся из `X-Forwarded-For`, но только если запрос
+  пришёл из подсетей `TRUSTED_PROXIES` — укажите pod CIDR кластера
+  (`kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'`), иначе лимит
+  частоты запросов будет считать всех клиентов одним — адресом контроллера.
 - Поды приложения работают под non-root (uid 10001), сетевой трафик ограничен
   NetworkPolicy; ServiceAccount не имеет прав Kubernetes API.
 - Удаление: `helm uninstall gophprofile`; PVC зависимостей остаются — при
   необходимости удалите их вручную.
+
+**Секреты в продакшен.** Значения `secrets` в values (и тем более `--set`)
+попадают в сохранённые значения релиза и историю команд. Для продакшена Secret
+создаётся в кластере заранее — контроллером (external-secrets, sealed-secrets,
+SOPS) или вручную — а чарт только ссылается на него через `existingSecret`:
+
+```sh
+kubectl create secret generic gophprofile-secrets \
+  --from-literal=DATABASE_DSN='postgres://user:pass@managed-db:5432/gophprofile?sslmode=require' \
+  --from-literal=RABBITMQ_URL='amqps://user:pass@managed-broker:5671/' \
+  --from-literal=S3_ACCESS_KEY='…' --from-literal=S3_SECRET_KEY='…'
+
+helm install gophprofile deploy/helm/gophprofile -f deploy/helm/gophprofile/values-prod.yaml
+```
+
+В `values-prod.yaml` задано `existingSecret: gophprofile-secrets`: чарт свой
+Secret не создаёт, ключи должны называться как в команде выше.
 
 ## Архитектура
 
@@ -120,12 +143,14 @@ S3, отмечает `uploaded` и публикует `avatar.uploaded`. Кли�
   Счётчики живут в памяти пода: при N репликах фактический лимит до N× больше
   (запросы распределяются между подами). Настройки: `RATE_LIMIT_REQUESTS`,
   `RATE_LIMIT_WINDOW`, `UPLOAD_RATE_LIMIT_REQUESTS`, `UPLOAD_RATE_LIMIT_WINDOW`
-  (0 выключает).
+  (0 выключает). IP клиента — адрес соединения; за Ingress — `X-Forwarded-For`,
+  но только если запрос пришёл из подсетей `TRUSTED_PROXIES` (pod CIDR кластера),
+  иначе клиент обходил бы лимит подделкой заголовка.
 
 ### Размещение в Kubernetes
 
 ```
-                 Ingress (nginx, тело ≤ 10m)
+                 Ingress (nginx, тело ≤ 11m)
                       │
                       ▼
                Service: server ──▶ Deployment server ◀─ HPA (cpu/RAM)
@@ -205,6 +230,7 @@ curl -o thumb.webp 'http://localhost:8080/api/v1/avatars/<id>?size=300x300&forma
 | `CB_ENABLED` | `--cb-enabled` | `true` | ✓ | ✓ |
 | `CB_FAILURE_THRESHOLD` | `--cb-failure-threshold` | `5` | ✓ | ✓ |
 | `CB_TIMEOUT` | `--cb-timeout` | `30s` | ✓ | ✓ |
+| `TRUSTED_PROXIES` | `--trusted-proxies` | — | ✓ | |
 
 Миграции применяются автоматически при старте сервера и воркера. Провести
 миграцию отдельно можно командой `migrate` (её использует Helm-задание перед

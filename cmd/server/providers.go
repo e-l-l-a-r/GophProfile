@@ -202,6 +202,8 @@ func provideAvatarService(
 
 // provideRouter создаёт маршрутизатор HTTP-интерфейса.
 func provideRouter(provider *metric.MeterProvider, avatars *service.AvatarService, checkers map[string]handler.Checker, conf Config, log *logger.Logger) http.Handler {
+	// Ошибку разбора пропускаем: конфигурация уже проверена в validate.
+	trustedProxies, _ := handler.ParseTrustedProxies(conf.TrustedProxies)
 	router := handler.New(avatars, handler.Web{Static: web.Static, Templates: web.Templates}, handler.Config{
 		Checkers:      checkers,
 		MaxUploadSize: conf.MaxUploadSize,
@@ -211,6 +213,7 @@ func provideRouter(provider *metric.MeterProvider, avatars *service.AvatarServic
 			Window:         conf.RateLimitWindow,
 			UploadRequests: conf.UploadRateLimitRequests,
 			UploadWindow:   conf.UploadRateLimitWindow,
+			TrustedProxies: trustedProxies,
 		},
 	}, log).Routes()
 	return otelhttp.NewHandler(router, "gophprofile-server",

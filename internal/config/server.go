@@ -25,6 +25,9 @@ type Server struct {
 	UploadRateLimitRequests *int `json:"upload_rate_limit_requests"`
 	// UploadRateLimitWindow - окно лимита загрузок.
 	UploadRateLimitWindow *Duration `json:"upload_rate_limit_window"`
+	// TrustedProxies - подсети доверенных прокси (CIDR через запятую), которым
+	// доверяется X-Forwarded-For при определении IP клиента.
+	TrustedProxies *string `json:"trusted_proxies"`
 }
 
 // Worker - настройки воркера асинхронной обработки, прочитанные из файла

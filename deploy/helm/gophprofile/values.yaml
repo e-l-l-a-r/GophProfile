@@ -82,6 +82,11 @@ service:
   # Фиксированный nodePort при type: NodePort (30000-32767); null — назначить автоматически.
   nodePort: null
 
+# Имя заранее созданного в кластере Secret с ключами.
+# Если задано, чарт свой Secret не создаёт, а `secrets` ниже игнорируются:
+# значения не попадают в values релиза и историю команд.
+existingSecret: ""
+
 # Значения config/secrets раскрываются через tpl в configmap.yaml/secret.yaml:
 # доступны и .Release, и include хелперов, и ссылки на values зависимостей.
 # Хосты bitnami-сервисов — {{ .Release.Name }}-<chart>, собственных — fullname.
@@ -104,6 +109,9 @@ config:
   CB_ENABLED: "true"
   CB_FAILURE_THRESHOLD: "5"
   CB_TIMEOUT: 30s
+  # Подсети прокси (pod CIDR кластера или подсеть ingress-контроллера), только от
+  # которых доверяется X-Forwarded-For при определении IP клиента.
+  TRUSTED_PROXIES: ""
 
 secrets:
   DATABASE_DSN: 'postgres://{{ .Values.postgresql.auth.username }}:{{ .Values.postgresql.auth.password }}@{{ .Release.Name }}-postgresql:5432/{{ .Values.postgresql.auth.database }}?sslmode=disable'
@@ -141,7 +149,9 @@ server:
     enabled: true
     className: nginx
     annotations:
-      nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+      # Лимит с запасом для того, чтоб файл 10МБ проходил без проблем.
+      # Более точная отсечка происходит в самом приложении.
+      nginx.ingress.kubernetes.io/proxy-body-size: "11m"
     hosts:
       - host: gophprofile.local
         paths:

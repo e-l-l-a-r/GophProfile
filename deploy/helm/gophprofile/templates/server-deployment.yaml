@@ -53,7 +53,7 @@ spec:
             - configMapRef:
                 name: {{ include "gophprofile.fullname" . }}-config
             - secretRef:
-                name: {{ include "gophprofile.fullname" . }}-secrets
+                name: {{ include "gophprofile.secretName" . }}
           env:
             - name: OTEL_SERVICE_NAME
               value: gophprofile-server

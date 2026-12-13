@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/e-l-l-a-r/gophprofile/internal/config"
+	"github.com/e-l-l-a-r/gophprofile/internal/handler"
 )
 
 const (
@@ -52,6 +53,7 @@ type envConfig struct {
 	CBEnabled               *bool          `env:"CB_ENABLED"`
 	CBFailureThreshold      *int           `env:"CB_FAILURE_THRESHOLD"`
 	CBTimeout               *time.Duration `env:"CB_TIMEOUT"`
+	TrustedProxies          string         `env:"TRUSTED_PROXIES"`
 	Address                 string         `env:"ADDRESS"`
 	LogLevel                string         `env:"LOG_LEVEL"`
 	DatabaseDSN             string         `env:"DATABASE_DSN"`
@@ -88,6 +90,7 @@ type Config struct {
 	CBEnabled               bool
 	CBFailureThreshold      int
 	CBTimeout               time.Duration
+	TrustedProxies          string
 }
 
 // getConfig собирает настройки и проверяет их корректность. Сообщения об
@@ -134,6 +137,7 @@ func parseConfig(args []string, output io.Writer) (Config, error) {
 	flagCBEnabled := fs.Bool("cb-enabled", defaultCBEnabled, "circuit breaker для внешних зависимостей")
 	flagCBThreshold := fs.Int("cb-failure-threshold", defaultCBFailureThreshold, "последовательных отказов до открытия предохранителя")
 	flagCBTimeout := fs.Duration("cb-timeout", defaultCBTimeout, "пауза до пробных запросов предохранителя")
+	flagTrustedProxies := fs.String("trusted-proxies", "", "подсети доверенных прокси (CIDR через запятую), которым доверяется X-Forwarded-For")
 	flagConfig := fs.StringP("config", "c", "", "путь к файлу конфигурации в формате JSON")
 
 	fs.Usage = func() {
@@ -190,6 +194,8 @@ func parseConfig(args []string, output io.Writer) (Config, error) {
 			fs.Changed("cb-failure-threshold"), *flagCBThreshold, fileConf.CBFailureThreshold),
 		CBTimeout: config.ResolveDuration(envConf.CBTimeout,
 			fs.Changed("cb-timeout"), *flagCBTimeout, fileConf.CBTimeout),
+		TrustedProxies: config.ResolveString(envConf.TrustedProxies,
+			fs.Changed("trusted-proxies"), *flagTrustedProxies, fileConf.TrustedProxies),
 	}, nil
 }
 
@@ -238,6 +244,9 @@ func (c Config) validate() error {
 	}
 	if c.CBEnabled && c.CBTimeout <= 0 {
 		errs = append(errs, errors.New("пауза circuit breaker должна быть положительной"))
+	}
+	if _, err := handler.ParseTrustedProxies(c.TrustedProxies); err != nil {
+		errs = append(errs, err)
 	}
 
 	return errors.Join(errs...)

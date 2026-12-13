@@ -16,6 +16,7 @@
 //	RATE_LIMIT_WINDOW,        --rate-limit-window          окно лимита запросов (1m)
 //	UPLOAD_RATE_LIMIT_REQUESTS, --upload-rate-limit-requests лимит загрузок на пользователя (10)
 //	UPLOAD_RATE_LIMIT_WINDOW,   --upload-rate-limit-window   окно лимита загрузок (1m)
+//	TRUSTED_PROXIES,    --trusted-proxies      подсети прокси (CIDR через запятую), которым доверяется X-Forwarded-For
 //	CB_ENABLED,           --cb-enabled             circuit breaker зависимостей (true)
 //	CB_FAILURE_THRESHOLD, --cb-failure-threshold   отказов до открытия предохранителя (5)
 //	CB_TIMEOUT,           --cb-timeout             пауза до пробных запросов (30s)
