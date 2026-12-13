@@ -1,0 +1,13 @@
+{{- if .Values.monitoring.enabled }}
+# Имя без fullname-префикса: монтируется через grafana.extraConfigmapMounts
+# в values, а значения дочерних чартов не шаблонизируются.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gophprofile-alerting
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+data:
+  alerting.yml: |
+    {{- .Files.Get "files/grafana/provisioning/alerting.yml" | nindent 4 }}
+{{- end }}

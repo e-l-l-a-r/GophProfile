@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "gophprofile.fullname" . }}-otel-collector
+  labels:
+    {{- include "gophprofile.componentLabels" (dict "root" $ "component" "otel-collector") | nindent 4 }}
+spec:
+  replicas: {{ .Values.otelcollector.replicas }}
+  selector:
+    matchLabels:
+      {{- include "gophprofile.componentSelectorLabels" (dict "root" $ "component" "otel-collector") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/otel-collector-configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "gophprofile.componentLabels" (dict "root" $ "component" "otel-collector") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "gophprofile.serviceAccountName" . }}
+      containers:
+        - name: otel-collector
+          image: otel/opentelemetry-collector:0.143.0
+          imagePullPolicy: IfNotPresent
+          args: ["--config=/etc/otel/config.yml"]
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: otlp-http
+              containerPort: 4318
+            - name: prometheus
+              containerPort: 8889
+            - name: health
+              containerPort: 13133
+          livenessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          {{- with .Values.otelcollector.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otel
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "gophprofile.fullname" . }}-otel-collector-config

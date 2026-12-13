@@ -1,0 +1,54 @@
+# Продакшен-окружение: helm install gophprofile . -f values-prod.yaml
+# БД и брокер внешние (managed), в кластере — только приложение и наблюдаемость.
+
+postgresql:
+  enabled: false
+
+rabbitmq:
+  enabled: false
+
+server:
+  replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+  ingress:
+    enabled: true
+    className: nginx
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-body-size: "11m"
+    hosts:
+      - host: gophprofile.example.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls:
+      - secretName: gophprofile-tls
+        hosts:
+          - gophprofile.example.com
+
+worker:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 8
+
+# Секреты в values не хранятся и через --set не передаются (они попали бы в
+# историю команд и значения релиза). Секрет создаётся в кластере заранее —
+# контроллером (external-secrets, sealed-secrets, SOPS) или вручную:
+#
+#   kubectl create secret generic gophprofile-secrets \
+#     --from-literal=DATABASE_DSN='postgres://user:pass@managed-db:5432/gophprofile?sslmode=require' \
+#     --from-literal=RABBITMQ_URL='amqps://user:pass@managed-broker:5671/' \
+#     --from-literal=S3_ACCESS_KEY='...' \
+#     --from-literal=S3_SECRET_KEY='...'
+#
+# Чарт только ссылается на него; ключи должны называться как выше.
+existingSecret: gophprofile-secrets
+
+config:
+  # Pod CIDR кластера: доверяем X-Forwarded-For только от ingress-контроллера.
+  #   kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'
+  TRUSTED_PROXIES: ""

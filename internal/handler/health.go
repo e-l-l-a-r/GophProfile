@@ -31,6 +31,14 @@ type healthResponse struct {
 // health обрабатывает GET /health: параллельно проверяет все компоненты и
 // отвечает 200, если все доступны, иначе 503. Причины недоступности пишутся в
 // лог, а не в ответ.
+//
+// @Summary	Проверка работоспособности
+// @Description	200, если доступны база, хранилище и брокер; иначе 503 со статусом degraded.
+// @Tags		health
+// @Produce	json
+// @Success	200	{object}	healthResponse
+// @Failure	503	{object}	healthResponse
+// @Router	/health [get]
 func (h *Handler) health(w http.ResponseWriter, r *http.Request) {
 	resp := healthResponse{Components: make(map[string]componentStatus, len(h.conf.Checkers)), Status: statusOK}
 

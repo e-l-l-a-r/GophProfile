@@ -1,0 +1,15 @@
+{{- if .Values.monitoring.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "gophprofile.fullname" . }}-otel-collector
+  labels:
+    release: {{ .Release.Name }}   # чтобы попал в serviceMonitorSelector kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      {{- include "gophprofile.componentSelectorLabels" (dict "root" $ "component" "otel-collector") | nindent 6 }}
+  endpoints:
+    - port: prometheus             # именованный порт 8889 в Service коллектора
+      interval: 30s
+{{- end }}

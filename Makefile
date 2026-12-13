@@ -26,11 +26,12 @@ LDFLAGS = -s -w \
 # Внешние инструменты запускаются без установки: mockery через go run,
 # golangci-lint через docker-образ.
 MOCKERY_VERSION ?= v3.9.0
+SWAG_VERSION ?= v1.16.4
 GOLANGCI_IMAGE ?= golangci/golangci-lint:v2.15.0
-COMPOSE ?= docker compose
+COMPOSE ?= docker compose -f deploy/docker/docker-compose.yml
 
 .PHONY: all fmt vet lint lint-strict golangci test test-integration cover tidy mocks \
-	build build-server build-worker up down
+	build build-server build-worker build-migrate up down
 
 all: fmt vet lint test
 
@@ -82,8 +83,12 @@ tidy:
 mocks:
 	$(GO) run github.com/vektra/mockery/v3@$(MOCKERY_VERSION)
 
-## build: собирает сервер и воркер
-build: build-server build-worker
+## swagger: генерирует OpenAPI-спеку из аннотаций в docs/swagger
+swagger:
+	$(GO) run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init -g cmd/server/main.go -o docs/swagger
+
+## build: собирает сервер, воркер и мигратор
+build: build-server build-worker build-migrate
 
 ## build-server: собирает HTTP-сервер в $(BIN_DIR)/server (cgo нужен для WebP)
 build-server:
@@ -92,6 +97,10 @@ build-server:
 ## build-worker: собирает воркер в $(BIN_DIR)/worker (cgo нужен для WebP)
 build-worker:
 	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/worker ./cmd/worker
+
+## build-migrate: собирает мигратор базы данных в $(BIN_DIR)/migrate
+build-migrate:
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/migrate ./cmd/migrate
 
 ## up: поднимает окружение в docker compose
 up:

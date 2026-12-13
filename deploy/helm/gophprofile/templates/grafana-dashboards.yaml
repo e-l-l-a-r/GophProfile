@@ -1,0 +1,17 @@
+{{- if .Values.monitoring.enabled }}
+{{- range $path, $_ := .Files.Glob "files/grafana/dashboards/*.json" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "gophprofile.fullname" $ }}-dashboard-{{ base $path | trimSuffix ".json" }}
+  labels:
+    {{- include "gophprofile.labels" $ | nindent 4 }}
+    grafana_dashboard: "1"   # sidecar kube-prometheus-stack подхватывает по этой метке
+  annotations:
+    grafana_folder: GophProfile
+data:
+  {{ base $path }}: |
+    {{- $.Files.Get $path | nindent 4 }}
+---
+{{- end }}
+{{- end }}

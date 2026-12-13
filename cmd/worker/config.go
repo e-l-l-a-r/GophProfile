@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/caarlos0/env/v6"
 	"github.com/spf13/pflag"
@@ -20,22 +21,31 @@ const (
 	defaultMaxRetries = 5
 	// defaultS3Bucket - бакет хранилища файлов по умолчанию.
 	defaultS3Bucket = "avatars"
+	// defaultCBEnabled - circuit breaker включён по умолчанию.
+	defaultCBEnabled = true
+	// defaultCBFailureThreshold - отказов до открытия предохранителя.
+	defaultCBFailureThreshold = 5
+	// defaultCBTimeout - пауза до пробных запросов.
+	defaultCBTimeout = 30 * time.Second
 )
 
 // envConfig - настройки, прочитанные из переменных окружения. Указатели
 // позволяют отличить незаданную переменную (nil) от заданной нулевым значением.
 type envConfig struct {
-	Concurrency *int   `env:"CONCURRENCY"`
-	MaxRetries  *int   `env:"MAX_RETRIES"`
-	S3UseSSL    *bool  `env:"S3_USE_SSL"`
-	LogLevel    string `env:"LOG_LEVEL"`
-	DatabaseDSN string `env:"DATABASE_DSN"`
-	RabbitMQURL string `env:"RABBITMQ_URL"`
-	S3Endpoint  string `env:"S3_ENDPOINT"`
-	S3AccessKey string `env:"S3_ACCESS_KEY"`
-	S3SecretKey string `env:"S3_SECRET_KEY"`
-	S3Bucket    string `env:"S3_BUCKET"`
-	ConfigPath  string `env:"CONFIG"`
+	Concurrency        *int           `env:"CONCURRENCY"`
+	MaxRetries         *int           `env:"MAX_RETRIES"`
+	S3UseSSL           *bool          `env:"S3_USE_SSL"`
+	CBEnabled          *bool          `env:"CB_ENABLED"`
+	CBFailureThreshold *int           `env:"CB_FAILURE_THRESHOLD"`
+	CBTimeout          *time.Duration `env:"CB_TIMEOUT"`
+	LogLevel           string         `env:"LOG_LEVEL"`
+	DatabaseDSN        string         `env:"DATABASE_DSN"`
+	RabbitMQURL        string         `env:"RABBITMQ_URL"`
+	S3Endpoint         string         `env:"S3_ENDPOINT"`
+	S3AccessKey        string         `env:"S3_ACCESS_KEY"`
+	S3SecretKey        string         `env:"S3_SECRET_KEY"`
+	S3Bucket           string         `env:"S3_BUCKET"`
+	ConfigPath         string         `env:"CONFIG"`
 }
 
 // Config - итоговые настройки воркера после разрешения приоритета окружения,
@@ -44,17 +54,20 @@ type envConfig struct {
 // Config содержит секреты (DatabaseDSN, RabbitMQURL, S3SecretKey): не выводите
 // его в лог целиком.
 type Config struct {
-	LogLevel    string
-	DatabaseDSN string
-	RabbitMQURL string
-	S3Endpoint  string
-	S3AccessKey string
-	S3SecretKey string
-	S3Bucket    string
-	ConfigPath  string
-	Concurrency int
-	MaxRetries  int
-	S3UseSSL    bool
+	LogLevel           string
+	DatabaseDSN        string
+	RabbitMQURL        string
+	S3Endpoint         string
+	S3AccessKey        string
+	S3SecretKey        string
+	S3Bucket           string
+	ConfigPath         string
+	Concurrency        int
+	MaxRetries         int
+	S3UseSSL           bool
+	CBEnabled          bool
+	CBFailureThreshold int
+	CBTimeout          time.Duration
 }
 
 // getConfig собирает настройки и проверяет их корректность. Сообщения об
@@ -90,6 +103,9 @@ func parseConfig(args []string, output io.Writer) (Config, error) {
 	flagS3Endpoint := fs.String("s3-endpoint", "", "адрес S3-хранилища без схемы (host:port)")
 	flagS3Bucket := fs.String("s3-bucket", defaultS3Bucket, "бакет S3-хранилища")
 	flagS3UseSSL := fs.Bool("s3-use-ssl", false, "обращаться к S3-хранилищу по HTTPS")
+	flagCBEnabled := fs.Bool("cb-enabled", defaultCBEnabled, "circuit breaker для внешних зависимостей")
+	flagCBThreshold := fs.Int("cb-failure-threshold", defaultCBFailureThreshold, "последовательных отказов до открытия предохранителя")
+	flagCBTimeout := fs.Duration("cb-timeout", defaultCBTimeout, "пауза до пробных запросов предохранителя")
 	flagConfig := fs.StringP("config", "c", "", "путь к файлу конфигурации в формате JSON")
 
 	fs.Usage = func() {
@@ -130,6 +146,12 @@ func parseConfig(args []string, output io.Writer) (Config, error) {
 			fs.Changed("concurrency"), *flagConcurrency, fileConf.Concurrency),
 		MaxRetries: config.ResolveNumber(envConf.MaxRetries,
 			fs.Changed("max-retries"), *flagMaxRetries, fileConf.MaxRetries),
+		CBEnabled: config.ResolveBool(envConf.CBEnabled,
+			fs.Changed("cb-enabled"), *flagCBEnabled, fileConf.CBEnabled),
+		CBFailureThreshold: config.ResolveNumber(envConf.CBFailureThreshold,
+			fs.Changed("cb-failure-threshold"), *flagCBThreshold, fileConf.CBFailureThreshold),
+		CBTimeout: config.ResolveDuration(envConf.CBTimeout,
+			fs.Changed("cb-timeout"), *flagCBTimeout, fileConf.CBTimeout),
 	}, nil
 }
 
@@ -157,6 +179,12 @@ func (c Config) validate() error {
 	}
 	if c.MaxRetries <= 0 {
 		errs = append(errs, errors.New("число попыток должно быть положительным"))
+	}
+	if c.CBEnabled && c.CBFailureThreshold <= 0 {
+		errs = append(errs, errors.New("порог отказов circuit breaker должен быть положительным"))
+	}
+	if c.CBEnabled && c.CBTimeout <= 0 {
+		errs = append(errs, errors.New("пауза circuit breaker должна быть положительной"))
 	}
 
 	return errors.Join(errs...)

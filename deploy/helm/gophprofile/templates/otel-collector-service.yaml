@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gophprofile.fullname" . }}-otel-collector
+  labels:
+    {{- include "gophprofile.componentLabels" (dict "root" $ "component" "otel-collector") | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
+    - name: prometheus        # по имени порта ServiceMonitor находит эндпоинт
+      port: 8889
+      targetPort: prometheus
+  selector:
+    {{- include "gophprofile.componentSelectorLabels" (dict "root" $ "component" "otel-collector") | nindent 4 }}

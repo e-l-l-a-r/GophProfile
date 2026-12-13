@@ -1,0 +1,15 @@
+dependencies:
+- name: postgresql
+  repository: https://charts.bitnami.com/bitnami
+  version: 16.7.0
+- name: rabbitmq
+  repository: https://charts.bitnami.com/bitnami
+  version: 15.5.0
+- name: minio
+  repository: https://charts.bitnami.com/bitnami
+  version: 14.6.0
+- name: kube-prometheus-stack
+  repository: https://prometheus-community.github.io/helm-charts
+  version: 69.0.0
+digest: sha256:6d2514dc9a4b961796fbab18d062dc1df61b7eb4bc6cf7334ad66207add112a4
+generated: "2026-12-04T23:31:15.019175539+03:00"

@@ -1,11 +1,13 @@
 # Полное окружение для разработки: HTTP-сервер, воркер,
-# PostgreSQL, RabbitMQ, MinIO и стек наблюдаемости. Запуск: docker compose up -d --build.
+# PostgreSQL, RabbitMQ, MinIO и стек наблюдаемости.
+# Запуск из корня репозитория: docker compose -f deploy/docker/docker-compose.yml up -d --build.
 name: gophprofile
 
 # Общие настройки сервера и воркера: один образ, подключения к инфраструктуре.
 x-app: &app
   build:
-    context: .
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
   image: gophprofile:latest
   environment: &app-env
     LOG_LEVEL: info
@@ -118,7 +120,7 @@ services:
     command:
       - "--config=/etc/otel-collector-config.yml"
     volumes:
-      - ./otel-collector-config.yml:/etc/otel-collector-config.yml:ro
+      - ./config/otel-collector-config.yml:/etc/otel-collector-config.yml:ro
     healthcheck:
       test: [ 'CMD', 'curl', '-f', 'http://localhost:13133' ]
       interval: 30s
@@ -163,7 +165,7 @@ services:
     ports:
       - "3100:3100"
     volumes:
-      - ./loki-config.yml:/etc/loki/local-config.yml:ro
+      - ./config/loki-config.yml:/etc/loki/local-config.yml:ro
     restart: unless-stopped
 
   grafana:
@@ -174,7 +176,7 @@ services:
     ports:
       - "3000:3000"
     volumes:
-      - ./grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ./config/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
       - ./grafana/provisioning/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
       - ./grafana/provisioning/alerting.yml:/etc/grafana/provisioning/alerting/alerting.yml:ro
@@ -188,7 +190,7 @@ services:
     image: prom/prometheus:v3.5.0
     container_name: prometheus
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
     ports:
       - '9090:9090'
 

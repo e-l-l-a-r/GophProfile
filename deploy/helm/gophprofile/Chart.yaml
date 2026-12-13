@@ -1,0 +1,21 @@
+apiVersion: v2
+name: gophprofile
+version: 0.1.0
+appVersion: "0.3.0"
+dependencies:
+  - name: postgresql
+    version: 16.7.0
+    repository: https://charts.bitnami.com/bitnami
+    condition: postgresql.enabled
+  - name: rabbitmq
+    version: 15.5.0
+    repository: https://charts.bitnami.com/bitnami
+    condition: rabbitmq.enabled
+  - name: minio
+    version: 14.6.0
+    repository: https://charts.bitnami.com/bitnami
+    condition: minio.enabled
+  - name: kube-prometheus-stack
+    version: 69.0.0
+    repository: https://prometheus-community.github.io/helm-charts
+    condition: monitoring.enabled
